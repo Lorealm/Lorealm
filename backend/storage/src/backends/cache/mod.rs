@@ -90,6 +90,26 @@ impl CachedStorage {
         let _: Result<(), _> = redis::AsyncCommands::del(&mut conn, key).await;
     }
 
+    pub(crate) async fn cache_clear(&self, entity: &str) {
+        let pattern = match entity {
+            "*" => format!("{}:*", self.prefix),
+            _ => format!("{}:{entity}:*", self.prefix),
+        };
+        let mut conn = self.conn();
+        let mut keys: Vec<String> = Vec::new();
+        {
+            let Ok(mut found) = redis::AsyncCommands::scan_match(&mut conn, &pattern).await else {
+                return;
+            };
+            while let Some(Ok(key)) = found.next_item().await {
+                keys.push(key);
+            }
+        }
+        for batch in keys.chunks(500) {
+            let _: Result<(), _> = redis::AsyncCommands::del(&mut conn, batch).await;
+        }
+    }
+
     pub(crate) async fn get_through<T, F>(
         &self,
         key: &str,

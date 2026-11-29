@@ -293,7 +293,10 @@ impl Harness {
             updated_at: Utc::now(),
             entries: Vec::new(),
         };
-        self.store.save_lorebook(&book).await.unwrap();
+        self.store
+            .save_lorebook(&book, VersionedSaveMode::NewVersion)
+            .await
+            .unwrap();
         id
     }
 

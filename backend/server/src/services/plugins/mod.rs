@@ -405,13 +405,13 @@ impl PluginService {
                 (info, Vec::new(), Vec::new())
             }
         };
-        
+
         let dev = self.is_dev(&handle, &version);
         let latest = self.latest(&handle);
-        
+
         info.handle = handle;
         info.version = version;
-        
+
         InstalledPlugin {
             info,
             enabled,
@@ -430,7 +430,7 @@ impl PluginService {
         let version = self
             .latest(handle)
             .ok_or_else(|| PluginError::NotFound(handle.to_owned()))?;
-       
+
         let package = self.package(handle, &version).await?;
         let enabled = self.storage.list_user_plugins(user_id).await?;
 

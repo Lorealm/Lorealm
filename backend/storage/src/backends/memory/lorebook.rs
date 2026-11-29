@@ -3,7 +3,8 @@ use chrono::Utc;
 
 use crate::error::StorageError;
 use crate::models::{
-    Lorebook, LorebookMetadata, LorebookVersionInfo, Snowflake, extract_book_version,
+    Lorebook, LorebookMetadata, LorebookVersionInfo, Snowflake, VersionedSaveMode,
+    extract_book_version,
 };
 use crate::storage::LorebookStorage;
 
@@ -44,43 +45,59 @@ impl LorebookStorage for MemoryStorage {
         &self,
         user_id: Snowflake,
     ) -> Result<Vec<LorebookMetadata>, StorageError> {
-        let books: Vec<Lorebook> = self
+        Ok(self
             .lorebooks
             .read()
             .await
             .values()
             .filter(|b| b.owner_id == user_id)
-            .map(|b| {
-                let mut light = b.clone();
-                light.entries.clear();
-                light
-            })
-            .collect();
-        Ok(books.iter().map(LorebookMetadata::from).collect())
+            .map(LorebookMetadata::from)
+            .collect())
     }
 
-    async fn save_lorebook(&self, lorebook: &Lorebook) -> Result<Snowflake, StorageError> {
+    async fn save_lorebook(
+        &self,
+        lorebook: &Lorebook,
+        mode: VersionedSaveMode,
+    ) -> Result<Snowflake, StorageError> {
         let mut books = self.lorebooks.write().await;
         let mut versions = self.lorebook_versions.write().await;
+        let book_version = extract_book_version(&lorebook.config_yaml);
 
-        let next_num = versions
-            .values()
-            .filter(|v| v.lorebook_id == lorebook.id)
-            .map(|v| v.version_num)
-            .max()
-            .unwrap_or(0)
-            + 1;
-
-        versions.insert(
-            lorebook.current_version_id,
-            StoredLorebookVersion {
-                lorebook_id: lorebook.id,
-                version_num: next_num,
-                book_version: extract_book_version(&lorebook.config_yaml),
-                snapshot: lorebook.clone(),
-                created_at: Utc::now(),
-            },
-        );
+        match mode {
+            VersionedSaveMode::NewVersion => {
+                let next_version_num = versions
+                    .values()
+                    .filter(|v| v.lorebook_id == lorebook.id)
+                    .map(|v| v.version_num)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                versions.insert(
+                    lorebook.current_version_id,
+                    StoredLorebookVersion {
+                        lorebook_id: lorebook.id,
+                        version_num: next_version_num,
+                        book_version,
+                        snapshot: lorebook.clone(),
+                        created_at: Utc::now(),
+                    },
+                );
+            }
+            VersionedSaveMode::UpdateCurrent => {
+                let existing = versions
+                    .get_mut(&lorebook.current_version_id)
+                    .filter(|v| v.lorebook_id == lorebook.id)
+                    .ok_or_else(|| {
+                        StorageError::NotFound(format!(
+                            "save_lorebook: version '{}' not found for in-place update",
+                            lorebook.current_version_id
+                        ))
+                    })?;
+                existing.book_version = book_version;
+                existing.snapshot = lorebook.clone();
+            }
+        }
 
         books.insert(lorebook.id, lorebook.clone());
         Ok(lorebook.current_version_id)
@@ -95,6 +112,9 @@ impl LorebookStorage for MemoryStorage {
                 .retain(|_, v| v.lorebook_id != id);
             for c in self.characters.write().await.values_mut() {
                 c.lorebook_ids.retain(|l| *l != id);
+            }
+            for enabled in self.enabled_lorebooks.write().await.values_mut() {
+                enabled.retain(|l| *l != id);
             }
         }
         Ok(removed)
@@ -130,7 +150,7 @@ impl LorebookStorage for MemoryStorage {
             match versions.get(&version_id) {
                 Some(v) if v.lorebook_id == id => v.snapshot.clone(),
                 _ => {
-                    return Err(StorageError::InvalidInput(format!(
+                    return Err(StorageError::NotFound(format!(
                         "lorebook {id} has no version {version_id} to restore"
                     )));
                 }
@@ -139,7 +159,8 @@ impl LorebookStorage for MemoryStorage {
 
         let mut restored = snapshot;
         restored.current_version_id = new_version_id;
-        self.save_lorebook(&restored).await
+        self.save_lorebook(&restored, VersionedSaveMode::NewVersion)
+            .await
     }
 
     async fn list_enabled_lorebooks(

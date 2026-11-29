@@ -126,7 +126,15 @@ impl ConnectionStorage for MemoryStorage {
     }
 
     async fn delete_profile(&self, id: Snowflake) -> Result<bool, StorageError> {
-        Ok(self.connection_profiles.write().await.remove(&id).is_some())
+        let removed = self.connection_profiles.write().await.remove(&id).is_some();
+        if removed {
+            for settings in self.user_state.write().await.values_mut() {
+                settings
+                    .active_connection_profile_id
+                    .take_if(|active| *active == id);
+            }
+        }
+        Ok(removed)
     }
 
     async fn profiles_using_secret(
@@ -149,18 +157,12 @@ impl ConnectionStorage for MemoryStorage {
         &self,
         user_id: Snowflake,
     ) -> Result<Option<Snowflake>, StorageError> {
-        let profile = self
+        Ok(self
             .user_state
             .read()
             .await
             .get(&user_id)
-            .ok_or(StorageError::NotFound(format!(
-                "no state for user: {user_id}"
-            )))?
-            .active_connection_profile_id
-            .to_owned();
-
-        Ok(profile)
+            .and_then(|s| s.active_connection_profile_id))
     }
     async fn set_active_profile(
         &self,

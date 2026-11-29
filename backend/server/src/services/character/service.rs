@@ -683,7 +683,9 @@ impl CharacterService {
 
         let imported_lorebook = match lorebook {
             Some((book, stats)) => {
-                self.storage.save_lorebook(&book).await?;
+                self.storage
+                    .save_lorebook(&book, VersionedSaveMode::NewVersion)
+                    .await?;
                 Some(stats)
             }
             None => None,

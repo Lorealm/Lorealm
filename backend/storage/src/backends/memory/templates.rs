@@ -66,6 +66,9 @@ impl TemplateStorage for MemoryStorage {
         let mut templates = self.templates.write().await;
         if templates.get(&id).map(|t| t.owner_id) == Some(owner_id) {
             templates.remove(&id);
+            for settings in self.user_state.write().await.values_mut() {
+                settings.active_template_id.take_if(|active| *active == id);
+            }
         }
         Ok(())
     }
@@ -91,18 +94,12 @@ impl TemplateStorage for MemoryStorage {
         &self,
         user_id: Snowflake,
     ) -> Result<Option<Snowflake>, StorageError> {
-        let template = self
+        Ok(self
             .user_state
             .read()
             .await
             .get(&user_id)
-            .ok_or(StorageError::NotFound(format!(
-                "no state for user: {user_id}"
-            )))?
-            .active_template_id
-            .to_owned();
-
-        Ok(template)
+            .and_then(|s| s.active_template_id))
     }
 
     async fn set_active_template(

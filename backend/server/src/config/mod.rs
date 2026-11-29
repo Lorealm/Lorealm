@@ -1,6 +1,7 @@
 mod characters;
 mod hosting;
 mod imports;
+mod lorebooks;
 mod plugins;
 mod rate_limit;
 mod session;
@@ -19,6 +20,7 @@ pub use characters::*;
 pub use hosting::{HostingConfig, OpenFileLimit};
 pub use imports::ImportConfig;
 use indexmap::IndexMap;
+pub use lorebooks::LorebooksConfig;
 pub use plugins::PluginConfig;
 pub use rate_limit::*;
 pub use session::*;
@@ -101,6 +103,7 @@ impl ConfigProvider {
         provider.register::<SessionConfig>();
         provider.register::<UserConfig>();
         provider.register::<CharacterConfig>();
+        provider.register::<LorebooksConfig>();
         provider.register::<TokenizerConfig>();
         provider.register::<PluginConfig>();
         provider.register::<ImportConfig>();

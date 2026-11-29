@@ -1,13 +1,18 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use chrono::Utc;
 use lorealm_storage::{
     Storage,
-    models::{Lorebook, LorebookEntry, LorebookMetadata, Snowflake},
+    models::{
+        Lorebook, LorebookEntry, LorebookMetadata, LorebookVersionInfo, Snowflake,
+        VersionedSaveMode,
+    },
 };
+use tokio::{sync::RwLock, time::Instant};
 
 use crate::{
+    config::LorebooksConfig,
     core::CleanableService,
     errors::{ContextError, ContextType, LorebookError},
     services::{
@@ -18,17 +23,91 @@ use crate::{
 
 const DEFAULT_ENTRY_ID: &str = "new_entry";
 
+struct EditingSession {
+    version_id: Snowflake,
+    last_touched: Instant,
+}
+
 pub struct LorebookService {
     storage: Arc<dyn Storage>,
     snowflake_service: Arc<SnowflakeService>,
+    config: LorebooksConfig,
+    editing_sessions: RwLock<HashMap<Snowflake, EditingSession>>,
 }
 
 impl LorebookService {
-    pub fn new(storage: Arc<dyn Storage>, snowflake_service: Arc<SnowflakeService>) -> Self {
+    pub fn new(
+        storage: Arc<dyn Storage>,
+        snowflake_service: Arc<SnowflakeService>,
+        config: LorebooksConfig,
+    ) -> Self {
         Self {
             storage,
             snowflake_service,
+            config,
+            editing_sessions: RwLock::new(HashMap::new()),
         }
+    }
+
+    fn edit_window(&self) -> Duration {
+        Duration::from_secs(self.config.edit_session_ttl)
+    }
+
+    async fn open_session(&self, lorebook_id: Snowflake, version_id: Snowflake) {
+        self.editing_sessions.write().await.insert(
+            lorebook_id,
+            EditingSession {
+                version_id,
+                last_touched: Instant::now(),
+            },
+        );
+    }
+
+    async fn save_edit(&self, lorebook: &mut Lorebook) -> Result<(), ContextError> {
+        let open = self
+            .editing_sessions
+            .read()
+            .await
+            .get(&lorebook.id)
+            .filter(|s| s.last_touched.elapsed() < self.edit_window())
+            .map(|s| s.version_id);
+        let mode = match open {
+            Some(version_id) => {
+                lorebook.current_version_id = version_id;
+                VersionedSaveMode::UpdateCurrent
+            }
+            None => {
+                lorebook.current_version_id = self.snowflake_service.generate();
+                VersionedSaveMode::NewVersion
+            }
+        };
+
+        self.storage.save_lorebook(lorebook, mode).await?;
+        self.open_session(lorebook.id, lorebook.current_version_id)
+            .await;
+        Ok(())
+    }
+
+    pub async fn list_versions(
+        &self,
+        lorebook_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Vec<LorebookVersionInfo>, ContextError> {
+        self.get_lorebook(lorebook_id, user_id).await?;
+        Ok(self.storage.list_lorebook_versions(lorebook_id).await?)
+    }
+
+    pub async fn load_version(
+        &self,
+        lorebook_id: Snowflake,
+        version_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Lorebook, ContextError> {
+        self.get_lorebook(lorebook_id, user_id).await?;
+        self.storage
+            .get_lorebook_at_version(lorebook_id, version_id)
+            .await?
+            .ok_or(ContextError::NotFound(ContextType::Lorebook, lorebook_id))
     }
 
     pub async fn get_lorebook(
@@ -66,7 +145,12 @@ impl LorebookService {
 
         let id = self.snowflake_service.generate();
         let db_lorebook = weaver_to_db(lorebook, id, owner_id, &self.snowflake_service)?;
-        self.storage.save_lorebook(&db_lorebook).await?;
+        self.storage
+            .save_lorebook(&db_lorebook, VersionedSaveMode::NewVersion)
+            .await?;
+        // A new lorebook will likely be edited directly after creation.
+        self.open_session(db_lorebook.id, db_lorebook.current_version_id)
+            .await;
         Ok(db_lorebook)
     }
 
@@ -89,7 +173,7 @@ impl LorebookService {
         let copy = Lorebook {
             id,
             owner_id: user_id,
-            current_version_id: id, // placeholder while versioning is dormant, as in weaver_to_db
+            current_version_id: self.snowflake_service.generate(),
             name,
             description: original.description,
             config_yaml: serde_yaml::to_string(&config)
@@ -108,7 +192,9 @@ impl LorebookService {
                 .collect(),
         };
 
-        self.storage.save_lorebook(&copy).await?;
+        self.storage
+            .save_lorebook(&copy, VersionedSaveMode::NewVersion)
+            .await?;
         Ok(copy)
     }
 
@@ -144,7 +230,7 @@ impl LorebookService {
         lorebook.config_yaml = serde_yaml::to_string(&config)
             .map_err(|e| ContextError::Lorebook(LorebookError::Yaml(e)))?;
 
-        self.storage.save_lorebook(&lorebook).await?;
+        self.save_edit(&mut lorebook).await?;
         Ok(lorebook)
     }
 
@@ -156,6 +242,7 @@ impl LorebookService {
         // Make sure user owns the lorebook before deleting
         let _ = self.get_lorebook(lorebook_id, user_id).await?;
 
+        self.editing_sessions.write().await.remove(&lorebook_id);
         Ok(self.storage.delete_lorebook(lorebook_id).await?)
     }
 
@@ -209,7 +296,7 @@ impl LorebookService {
             .map_err(|e| ContextError::Lorebook(LorebookError::ContextWeaver(e)))?;
 
         lorebook.entries.push(entry.clone());
-        self.storage.save_lorebook(&lorebook).await?;
+        self.save_edit(&mut lorebook).await?;
 
         Ok(entry)
     }
@@ -234,7 +321,7 @@ impl LorebookService {
             .map_err(|e| ContextError::Lorebook(LorebookError::ContextWeaver(e)))?;
 
         lorebook.entries[idx].source = source;
-        self.storage.save_lorebook(&lorebook).await?;
+        self.save_edit(&mut lorebook).await?;
 
         Ok(lorebook.entries[idx].clone())
     }
@@ -254,7 +341,7 @@ impl LorebookService {
             .ok_or(ContextError::NotFound(ContextType::Lorebook, entry_id))?;
 
         lorebook.entries.remove(idx);
-        self.storage.save_lorebook(&lorebook).await?;
+        self.save_edit(&mut lorebook).await?;
 
         Ok(())
     }
@@ -285,7 +372,7 @@ fn weaver_to_db(
     Ok(Lorebook {
         id,
         owner_id,
-        current_version_id: id, // placeholder while versioning is dormant
+        current_version_id: snowflake_gen.generate(),
         name: lb.config.name.clone(),
         description: lb.config.description.clone(),
         config_yaml: serde_yaml::to_string(&lb.config)
@@ -316,6 +403,10 @@ impl CleanableService for LorebookService {
         "LorebookService"
     }
     async fn clean(&self) -> usize {
-        0 // TODO: Implement
+        let window = self.edit_window();
+        let mut sessions = self.editing_sessions.write().await;
+        let before = sessions.len();
+        sessions.retain(|_, s| s.last_touched.elapsed() < window);
+        before - sessions.len()
     }
 }

@@ -43,6 +43,7 @@ impl UserWidgetStorage for CachedStorage {
         self.backend.delete_widget(id).await?;
         self.cache_del(&self.key("user_widget", &id.to_string()))
             .await;
+        self.cache_clear("character").await;
         Ok(())
     }
 }

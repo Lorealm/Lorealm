@@ -39,7 +39,26 @@ impl UserToolStorage for MemoryStorage {
     }
 
     async fn save_tool(&self, tool: UserTool) -> Result<(), StorageError> {
-        self.user_tools.write().await.insert(tool.id, tool);
+        let valid = (1..=64).contains(&tool.name.len())
+            && tool
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !valid {
+            return Err(StorageError::InvalidInput(format!(
+                "invalid tool name {:?}",
+                tool.name
+            )));
+        }
+
+        let mut tools = self.user_tools.write().await;
+        if tools
+            .values()
+            .any(|t| t.id != tool.id && t.user_id == tool.user_id && t.name == tool.name)
+        {
+            return Err(StorageError::Conflict("Tool name already taken".into()));
+        }
+        tools.insert(tool.id, tool);
         Ok(())
     }
 

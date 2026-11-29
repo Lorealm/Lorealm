@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 
 use crate::error::StorageError;
-use crate::models::{Lorebook, LorebookMetadata, LorebookVersionInfo, Snowflake};
+use crate::models::{
+    Lorebook, LorebookMetadata, LorebookVersionInfo, Snowflake, VersionedSaveMode,
+};
 use crate::storage::LorebookStorage;
 
 use super::CachedStorage;
@@ -30,9 +32,16 @@ impl LorebookStorage for CachedStorage {
         self.backend.list_lorebooks_by_owner(user_id).await
     }
 
-    async fn save_lorebook(&self, lorebook: &Lorebook) -> Result<Snowflake, StorageError> {
-        let version_id = self.backend.save_lorebook(lorebook).await?;
+    async fn save_lorebook(
+        &self,
+        lorebook: &Lorebook,
+        mode: VersionedSaveMode,
+    ) -> Result<Snowflake, StorageError> {
+        let version_id = self.backend.save_lorebook(lorebook, mode).await?;
         self.cache_del(&self.key("lorebook", &lorebook.id.to_string()))
+            .await;
+        // An in-place update rewrites a version that may be cached.
+        self.cache_del(&self.key("lorebook_ver", &format!("{}:{version_id}", lorebook.id)))
             .await;
         Ok(version_id)
     }
@@ -41,6 +50,9 @@ impl LorebookStorage for CachedStorage {
         let deleted = self.backend.delete_lorebook(id).await?;
         if deleted {
             self.cache_del(&self.key("lorebook", &id.to_string())).await;
+            self.cache_clear("lorebook_ver").await;
+            self.cache_clear("enabled_lorebooks").await;
+            self.cache_clear("character").await;
         }
         Ok(deleted)
     }

@@ -22,6 +22,14 @@ pub(super) fn router(app_state: Arc<AppState>, middleware_state: SessionMiddlewa
         .route("/active", get(handlers::get_active))
         .route("/{lorebook_id}", get(handlers::get_lorebook))
         .route(
+            "/{lorebook_id}/versions",
+            get(handlers::list_lorebook_versions),
+        )
+        .route(
+            "/{lorebook_id}/versions/{version_id}",
+            get(handlers::get_lorebook_version),
+        )
+        .route(
             "/{lorebook_id}/export/sillytavern",
             get(handlers::export_sillytavern),
         )

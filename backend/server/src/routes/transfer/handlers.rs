@@ -4,7 +4,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use lorealm_storage::models::Snowflake;
+use lorealm_storage::models::{Snowflake, VersionedSaveMode};
 
 use super::dto::{ImportResponse, Item, Kind, TRANSFER_VERSION, TransferFile};
 use crate::{
@@ -155,7 +155,7 @@ pub async fn import(
                 Some(book) => {
                     services
                         .storage()
-                        .save_lorebook(&book)
+                        .save_lorebook(&book, VersionedSaveMode::NewVersion)
                         .await
                         .map_err(ContextError::from)?;
                     report.created += 1;

@@ -85,8 +85,7 @@ impl RealmStorage for SqliteStorage {
 
         let Some(row) = row else { return Ok(None) };
 
-        let tags = fetch_tags(&self.pool, id).await?;
-        Ok(Some(row.into_realm(tags)?))
+        Ok(Some(row.into_realm()?))
     }
 
     async fn save_realm(
@@ -324,15 +323,15 @@ struct RealmVersionRow {
 }
 
 impl RealmVersionRow {
-    fn into_realm(self, tags: Vec<String>) -> Result<Realm, StorageError> {
+    fn into_realm(self) -> Result<Realm, StorageError> {
         let definition: RealmDefinition = serde_json::from_value(self.snapshot)?;
         let origin = self.origin.map(serde_json::from_value).transpose()?;
         Ok(Realm {
             id: self.realm_id,
             owner_id: self.owner_id,
             current_version_id: self.version_id,
+            tags: definition.tags.clone(),
             definition,
-            tags,
             origin,
         })
     }

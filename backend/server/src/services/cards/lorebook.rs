@@ -172,7 +172,7 @@ pub(crate) fn convert_character_book(
         Lorebook {
             id: lorebook_id,
             owner_id,
-            current_version_id: lorebook_id, // placeholder
+            current_version_id: snowflake.generate(),
             name,
             description,
             config_yaml,
@@ -684,7 +684,7 @@ pub fn lorebook_from_data(
     Some(Lorebook {
         id,
         owner_id,
-        current_version_id: id, // placeholder while versioning is dormant
+        current_version_id: snowflake.generate(),
         name: data.name.clone(),
         description: data.description.clone(),
         config_yaml: data.config_yaml.clone(),

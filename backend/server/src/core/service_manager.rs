@@ -10,8 +10,8 @@ use tokio::task::JoinHandle;
 
 use crate::{
     config::{
-        CharacterConfig, ConfigProvider, HostingConfig, PluginConfig, SessionConfig,
-        TokenizerConfig, UserConfig,
+        CharacterConfig, ConfigProvider, HostingConfig, LorebooksConfig, PluginConfig,
+        SessionConfig, TokenizerConfig, UserConfig,
     },
     services::{
         blueprint::BlueprintService,
@@ -132,6 +132,7 @@ impl ServiceManager {
         let lorebook = Arc::new(LorebookService::new(
             Arc::clone(&storage),
             Arc::clone(&snowflake),
+            config.get::<LorebooksConfig>(),
         ));
 
         let persona = Arc::new(PersonaService::new(

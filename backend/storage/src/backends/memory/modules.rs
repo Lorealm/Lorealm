@@ -24,7 +24,14 @@ impl ModuleStorage for MemoryStorage {
     }
 
     async fn save_module(&self, module: &CodeModule) -> Result<Snowflake, StorageError> {
-        self.modules.write().await.insert(module.id, module.clone());
+        let mut modules = self.modules.write().await;
+        if modules
+            .values()
+            .any(|m| m.id != module.id && m.owner_id == module.owner_id && m.name == module.name)
+        {
+            return Err(StorageError::Conflict("Module name already taken".into()));
+        }
+        modules.insert(module.id, module.clone());
         Ok(module.id)
     }
 

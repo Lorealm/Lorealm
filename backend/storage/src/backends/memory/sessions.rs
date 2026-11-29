@@ -85,7 +85,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none())
             .cloned()
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
@@ -113,7 +113,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
         session.expires_at = new_expires_at;
@@ -125,7 +125,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == id)
+            .find(|s| s.id == id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(id.to_string()))?;
 
         session.revoked_at = Some(Utc::now());
@@ -156,7 +156,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
         session.csrf_token = new_csrf_hash.to_string();
@@ -170,7 +170,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
         session.requests_since_csrf_rotation += 1;

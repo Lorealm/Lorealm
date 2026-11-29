@@ -23,7 +23,8 @@ use crate::backends::memory::realms::{StoredRealm, StoredRealmVersion};
 use crate::error::StorageError;
 use crate::models::*;
 use async_trait::async_trait;
-use std::collections::HashMap;
+use chrono::Utc;
+use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
 
 #[derive(Debug, Default)]
@@ -68,7 +69,10 @@ pub struct MemoryStorage {
 
 impl MemoryStorage {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            roles: RwLock::new(built_in_roles()),
+            ..Self::default()
+        }
     }
 
     pub fn characters(&self) -> &RwLock<HashMap<Snowflake, Character>> {
@@ -94,6 +98,18 @@ impl MemoryStorage {
         count
     }
 
+    /// Drop the records hanging off deleted messages.
+    async fn forget_messages(&self, deleted: &HashSet<Snowflake>) {
+        self.message_contexts
+            .write()
+            .await
+            .retain(|id, _| !deleted.contains(id));
+        self.message_states
+            .write()
+            .await
+            .retain(|id, _| !deleted.contains(id));
+    }
+
     /// Collect `root` and every descendant id
     fn collect_subtree(
         messages: &HashMap<Snowflake, ConversationMessage>,
@@ -111,6 +127,26 @@ impl MemoryStorage {
         }
         found
     }
+}
+
+/// Mirrors the rows seeded by the SQL `roles` migration.
+fn built_in_roles() -> HashMap<Snowflake, Role> {
+    [
+        (1, "@everyone", 65547, 0),
+        (2, "Administrator", 4611686018427650048, 1000),
+    ]
+    .into_iter()
+    .map(|(id, name, permissions, position)| {
+        let role = Role {
+            id: Snowflake(id),
+            name: name.into(),
+            permissions,
+            position,
+            created_at: Utc::now(),
+        };
+        (role.id, role)
+    })
+    .collect()
 }
 
 #[async_trait]

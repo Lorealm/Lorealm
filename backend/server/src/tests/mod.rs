@@ -7,6 +7,7 @@ mod blueprints;
 mod cards;
 mod connections;
 mod harness;
+mod lorebook_versions;
 mod modules;
 mod plugins;
 mod realm_import;

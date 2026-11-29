@@ -5,6 +5,17 @@ use crate::models::{
     Conversation, ConversationMessage, ConversationMetadata, MessageEdit, Snowflake,
 };
 use async_trait::async_trait;
+use std::collections::HashSet;
+
+impl CachedStorage {
+    async fn forget_messages(&self, ids: impl Iterator<Item = Snowflake> + Send) {
+        for id in ids {
+            let id = id.to_string();
+            self.cache_del(&self.key("message", &id)).await;
+            self.cache_del(&self.key("message_state", &id)).await;
+        }
+    }
+}
 
 #[async_trait]
 impl ConversationStorage for CachedStorage {
@@ -50,10 +61,12 @@ impl ConversationStorage for CachedStorage {
     }
 
     async fn delete_conversation(&self, id: Snowflake) -> Result<bool, StorageError> {
+        let messages = self.backend.list_messages(id).await?;
         let deleted = self.backend.delete_conversation(id).await?;
         if deleted {
             self.cache_del(&self.key("conversation", &id.to_string()))
                 .await;
+            self.forget_messages(messages.iter().map(|m| m.id)).await;
         }
         Ok(deleted)
     }
@@ -71,7 +84,10 @@ impl ConversationStorage for CachedStorage {
         conversation_id: Snowflake,
         leaf: Option<Snowflake>,
     ) -> Result<(), StorageError> {
-        self.backend.set_active_leaf(conversation_id, leaf).await
+        self.backend.set_active_leaf(conversation_id, leaf).await?;
+        self.cache_del(&self.key("conversation", &conversation_id.to_string()))
+            .await;
+        Ok(())
     }
 
     async fn append_and_advance(
@@ -153,9 +169,25 @@ impl ConversationStorage for CachedStorage {
     }
 
     async fn delete_message(&self, id: Snowflake) -> Result<bool, StorageError> {
+        let Some(message) = self.backend.get_message(id).await? else {
+            return self.backend.delete_message(id).await;
+        };
+        let conversation = message.conversation_id;
+        let before = self.backend.list_messages(conversation).await?;
         let deleted = self.backend.delete_message(id).await?;
         if deleted {
-            self.cache_del(&self.key("message", &id.to_string())).await;
+            let remaining: HashSet<Snowflake> = self
+                .backend
+                .list_messages(conversation)
+                .await?
+                .iter()
+                .map(|m| m.id)
+                .collect();
+            let removed = before.iter().map(|m| m.id);
+            self.forget_messages(removed.filter(|id| !remaining.contains(id)))
+                .await;
+            self.cache_del(&self.key("conversation", &conversation.to_string()))
+                .await;
         }
         Ok(deleted)
     }

@@ -147,6 +147,7 @@ impl CharacterStorage for MemoryStorage {
             let mut versions = self.character_versions.write().await;
             versions.retain(|_, v| v.character_id != id);
         }
+        self.persona_overrides.write().await.remove(&id);
         Ok(removed)
     }
 

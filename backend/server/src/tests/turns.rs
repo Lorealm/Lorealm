@@ -390,7 +390,10 @@ async fn the_first_reply_of_a_chat_keeps_its_lorebook_state() {
         entry_id: "dragon".into(),
         source: "---\nid: dragon\nkeywords: [\"dragon\"]\nsticky_turns: 3\n---\nA dragon sleeps under the hill.\n".into(),
     });
-    h.store.save_lorebook(&stored).await.unwrap();
+    h.store
+        .save_lorebook(&stored, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
     h.store
         .set_enabled_lorebooks(h.user, &[book])
         .await
@@ -470,7 +473,10 @@ async fn a_lorebook_entry_calls_a_module() {
             "---\nid: dragon\nkeywords: [\"dragon\"]\n---\nA @[lore.loud({{lore:beast}})] sleeps.\n"
                 .into(),
     });
-    h.store.save_lorebook(&stored).await.unwrap();
+    h.store
+        .save_lorebook(&stored, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
     h.store
         .set_enabled_lorebooks(h.user, &[book])
         .await

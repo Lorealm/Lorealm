@@ -36,6 +36,28 @@ jobs:
   backend-tests:
     name: Backend tests
     runs-on: ubuntu-latest
+    # For the storage conformance suite.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -53,6 +75,12 @@ jobs:
             backend
             backend/plugins/tests/fixtures/hello
       - run: cargo run -p ci -- test
+      # The Postgres and Redis cases are ignored by default, so the run above skips them.
+      - name: Storage conformance on Postgres and Redis
+        run: cargo test -p lorealm_storage --test conformance -- --include-ignored
+        env:
+          LOREALM_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+          LOREALM_TEST_REDIS_URL: redis://localhost:6379
       - run: cargo run -p ci -- doc-test
 
   # Crates outside the backend workspace.
