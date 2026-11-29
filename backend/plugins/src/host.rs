@@ -64,7 +64,7 @@ impl From<wasmtime::Error> for PluginError {
 
 /// The plugin API this server runs: the version of the `lorealm:plugin` WIT
 /// package. Changes whenever `wit/plugin.wit` does.
-pub const API_VERSION: Version = Version::new(0, 1, 0);
+pub const API_VERSION: Version = Version::new(0, 2, 0);
 
 /// Refuses a plugin built for another plugin API. The match is exact, since
 /// any change to the WIT can stop a built component from loading.
