@@ -16,7 +16,7 @@ use lorealm_providers::{
 use lorealm_storage::{
     BlobStore, Storage,
     models::{
-        AGENTS_SCOPE, AgentAccess, AgentGrant, AgentKind, AgentSpec, BlobId, ChatRole,
+        AGENTS_SCOPE, AgentAccess, AgentGrant, AgentKind, AgentSpec, BlobId, Character, ChatRole,
         Conversation, ConversationMessage, ConversationMetadata, RealmAgent, RealmCast,
         RealmConfig, Snowflake, StateDelta, WidgetPlacement,
     },
@@ -29,13 +29,15 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     errors::{CharacterError, ChatError, RealmError, TargetType},
     services::{
+        cards::export::ExportWarning,
         character::CharacterService,
         chat::{
-            ActionSpec, ActiveWidgets, CancelGuard, DisplayCast, FullConversation, Prepared,
-            PromptMessage,
+            ActionSpec, ActiveWidgets, CancelGuard, ChatFormat, DisplayCast, ExportedChat,
+            FullConversation, Prepared, PromptMessage,
             perceive::perceive,
+            sillytavern,
             stage::Stage,
-            weaver,
+            transfer, weaver,
             widgets::{
                 AttachmentSpec, InferEvent, ToolCallRecord, WidgetInstance, WidgetRenderer,
                 WidgetSink, render_widgets,
@@ -248,6 +250,52 @@ impl ChatService {
         greeting_id: Snowflake,
         author_note: String,
     ) -> Result<FullConversation, ChatError> {
+        let (version_id, character, cast) = self
+            .character_cast(user_id, character_id, version_id)
+            .await?;
+        let greeting = character
+            .definition
+            .greetings
+            .iter()
+            .find(|g| g.id == greeting_id)
+            .ok_or(ChatError::NotFound(TargetType::Greeting, greeting_id))?;
+
+        let convo = self
+            .create_conversation(
+                user_id,
+                Some((character_id, version_id)),
+                None,
+                None,
+                author_note,
+                &cast,
+            )
+            .await?;
+        let opening = self
+            .conversations
+            .append_message(
+                convo.id,
+                ChatRole::Assistant,
+                greeting.text.clone(),
+                json!({ "handle": "char", "agent_name": character.definition.name }),
+            )
+            .await?;
+
+        Ok(FullConversation {
+            metadata: Conversation {
+                active_leaf_id: Some(opening.id),
+                ..convo
+            },
+            messages: vec![opening],
+        })
+    }
+
+    /// The cast of a one-on-one chat: the user's persona and the character.
+    async fn character_cast(
+        &self,
+        user_id: Snowflake,
+        character_id: Snowflake,
+        version_id: Option<Snowflake>,
+    ) -> Result<(Snowflake, Character, RealmCast), ChatError> {
         let version_id = match version_id {
             Some(id) => id,
             None => self.characters.get_latest_version_id(character_id).await?,
@@ -256,12 +304,6 @@ impl ChatService {
             .characters
             .load_version(character_id, version_id, user_id)
             .await?;
-        let greeting = character
-            .definition
-            .greetings
-            .iter()
-            .find(|g| g.id == greeting_id)
-            .ok_or(ChatError::NotFound(TargetType::Greeting, greeting_id))?;
         let active_persona = self.state.get_active_persona(user_id).await?;
         let you = self
             .personas
@@ -314,34 +356,7 @@ impl ChatService {
             },
             modules: Vec::new(),
         };
-
-        let convo = self
-            .create_conversation(
-                user_id,
-                Some((character_id, version_id)),
-                None,
-                None,
-                author_note,
-                &cast,
-            )
-            .await?;
-        let opening = self
-            .conversations
-            .append_message(
-                convo.id,
-                ChatRole::Assistant,
-                greeting.text.clone(),
-                json!({ "handle": "char", "agent_name": character.definition.name }),
-            )
-            .await?;
-
-        Ok(FullConversation {
-            metadata: Conversation {
-                active_leaf_id: Some(opening.id),
-                ..convo
-            },
-            messages: vec![opening],
-        })
+        Ok((version_id, character, cast))
     }
 
     /// Start a playthrough of a realm, with the cast of its current version.
@@ -639,6 +654,125 @@ impl ChatService {
 
         self.storage.delete_conversation(convo_id).await?;
         Ok(())
+    }
+
+    /// Rename a conversation.
+    pub async fn rename_conversation(
+        &self,
+        convo_id: Snowflake,
+        user_id: Snowflake,
+        title: Option<String>,
+    ) -> Result<(), ChatError> {
+        self.get_conversation(convo_id, user_id).await?;
+        let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        self.storage.set_title(convo_id, title.as_deref()).await?;
+        Ok(())
+    }
+
+    /// Import a chat file as a new conversation with a character
+    pub async fn import_chat(
+        &self,
+        user_id: Snowflake,
+        character_id: Snowflake,
+        format: ChatFormat,
+        text: &str,
+    ) -> Result<(Snowflake, Vec<ExportWarning>), ChatError> {
+        let chat = match format {
+            ChatFormat::Lorealm => transfer::from_lorealm(text),
+            ChatFormat::Sillytavern => sillytavern::parse(text),
+        }
+        .map_err(ChatError::BadChatFile)?;
+        let (version_id, _, cast) = self.character_cast(user_id, character_id, None).await?;
+
+        let now = Utc::now();
+        let convo = Conversation {
+            id: self.snowflake.generate(),
+            user_id,
+            character_id: Some(character_id),
+            char_version_id: Some(version_id),
+            realm_id: None,
+            active_leaf_id: None,
+            title: chat.title,
+            author_note: chat.author_note,
+            created_at: chat.created_at.unwrap_or(now),
+            updated_at: now,
+        };
+        self.storage.create_conversation(&convo).await?;
+        self.storage.put_cast(convo.id, &cast).await?;
+
+        let ids: Vec<Snowflake> = chat
+            .messages
+            .iter()
+            .map(|_| self.snowflake.generate())
+            .collect();
+        let mut orders: HashMap<Option<usize>, i32> = HashMap::new();
+        let messages: Vec<ConversationMessage> = chat
+            .messages
+            .into_iter()
+            .zip(&ids)
+            .map(|(m, &id)| {
+                let order = orders.entry(m.parent).or_default();
+                *order += 1;
+                let at = m.created_at.unwrap_or(now);
+                ConversationMessage {
+                    id,
+                    conversation_id: convo.id,
+                    parent: m.parent.map(|p| ids[p]),
+                    role: m.role,
+                    content: m.content,
+                    order: *order - 1,
+                    metadata: m.metadata,
+                    created_at: at,
+                    updated_at: at,
+                }
+            })
+            .collect();
+        let leaf = chat.active_leaf.map(|i| ids[i]);
+
+        if let Err(e) = self.conversations.import(convo.id, &messages, leaf).await {
+            // Don't leave half a chat behind.
+            if let Err(cleanup) = self.storage.delete_conversation(convo.id).await {
+                tracing::warn!(
+                    "couldn't remove partly imported chat {}: {cleanup}",
+                    convo.id
+                );
+            }
+            return Err(e.into());
+        }
+        Ok((convo.id, chat.warnings))
+    }
+
+    /// Serialize a conversation with a character as a chat file.
+    pub async fn export_chat(
+        &self,
+        convo_id: Snowflake,
+        user_id: Snowflake,
+        format: ChatFormat,
+    ) -> Result<ExportedChat, ChatError> {
+        let convo = self.get_conversation(convo_id, user_id).await?;
+        if convo.character_id.is_none() {
+            return Err(ChatError::NotExportable);
+        }
+        let cast = self.cast_of(convo_id).await?;
+        let name_of = |pick: fn(&RealmAgent) -> bool, fallback: &str| {
+            cast.agents
+                .iter()
+                .find(|a| pick(a))
+                .map_or_else(|| fallback.to_owned(), |a| a.name.clone())
+        };
+        let user_name = name_of(|a| matches!(a.kind, AgentKind::Player), "User");
+        let char_name = name_of(|a| a.character_id.is_some(), "Character");
+        let messages = self.storage.list_messages(convo_id).await?;
+
+        Ok(match format {
+            ChatFormat::Lorealm => ExportedChat {
+                content: transfer::to_lorealm(&convo, Some(char_name), &messages),
+                warnings: Vec::new(),
+            },
+            ChatFormat::Sillytavern => {
+                sillytavern::render(&convo, &user_name, &char_name, &messages)
+            }
+        })
     }
 
     pub async fn set_author_note(

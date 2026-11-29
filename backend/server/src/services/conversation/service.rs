@@ -127,8 +127,19 @@ impl ConversationService {
         Ok(message)
     }
 
-    /// Fork *below* `message_id`: keep it and its existing children, start a new
-    /// continuation as a fresh child of it.
+    pub async fn import(
+        &self,
+        conversation_id: Snowflake,
+        messages: &[ConversationMessage],
+        leaf: Option<Snowflake>,
+    ) -> Result<(), ConversationError> {
+        for message in messages {
+            self.storage.add_message(message).await?;
+        }
+        self.storage.set_active_leaf(conversation_id, leaf).await?;
+        self.wrote(conversation_id, None).await
+    }
+
     pub async fn branch_from(
         &self,
         conversation_id: Snowflake,
@@ -157,8 +168,6 @@ impl ConversationService {
         Ok(message)
     }
 
-    /// Create an *alternate (swipe)* of `message_id`: a new sibling sharing
-    /// the same parent, which becomes the active leaf.
     pub async fn create_alternate(
         &self,
         conversation_id: Snowflake,

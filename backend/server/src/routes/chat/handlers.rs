@@ -17,11 +17,12 @@ use crate::{
     errors::AppError,
     extract::AuthenticatedSession,
     routes::chat::dto::{
-        AgentStateQuery, ChatEdit, GetConversationQuery, SetAuthorNoteRequest, StartChatRequest,
+        AgentStateQuery, ChatEdit, ExportQuery, GetConversationQuery, ImportChatRequest,
+        ImportChatResponse, RenameRequest, SetAuthorNoteRequest, StartChatRequest,
         StartRealmChatRequest,
     },
     services::{
-        chat::{ActionSpec, DisplayCast, FullConversation, NextTurn, TurnRequest},
+        chat::{ActionSpec, DisplayCast, ExportedChat, FullConversation, NextTurn, TurnRequest},
         state::{ReconstructedState, StatePool},
     },
 };
@@ -156,6 +157,55 @@ pub async fn delete_conversation(
         .await?;
 
     Ok(())
+}
+
+pub async fn rename_conversation(
+    State(state): State<Arc<AppState>>,
+    session: AuthenticatedSession,
+    Path(conversation_id): Path<Snowflake>,
+    Json(request): Json<RenameRequest>,
+) -> Result<(), AppError> {
+    state
+        .services()
+        .chat()
+        .rename_conversation(conversation_id, session.user_id, request.title)
+        .await?;
+
+    Ok(())
+}
+
+pub async fn export_conversation(
+    State(state): State<Arc<AppState>>,
+    session: AuthenticatedSession,
+    Path(conversation_id): Path<Snowflake>,
+    Query(query): Query<ExportQuery>,
+) -> Result<Json<ExportedChat>, AppError> {
+    let exported = state
+        .services()
+        .chat()
+        .export_chat(conversation_id, session.user_id, query.format)
+        .await?;
+
+    Ok(Json(exported))
+}
+
+pub async fn import_conversation(
+    State(state): State<Arc<AppState>>,
+    session: AuthenticatedSession,
+    Json(request): Json<ImportChatRequest>,
+) -> Result<Json<ImportChatResponse>, AppError> {
+    let (id, warnings) = state
+        .services()
+        .chat()
+        .import_chat(
+            session.user_id,
+            request.character_id,
+            request.format,
+            &request.content,
+        )
+        .await?;
+
+    Ok(Json(ImportChatResponse { id, warnings }))
 }
 
 pub async fn delete_message(

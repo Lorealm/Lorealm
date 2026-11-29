@@ -15,6 +15,8 @@ conformance!(
     deleted_descendants_are_not_returned,
     deleted_messages_lose_their_state,
     conversations_round_trip_update_and_delete,
+    creation_keeps_author_note_and_timestamps,
+    titles_change_without_moving_the_leaf,
     conversations_are_listed_most_recent_first,
     message_tree_paths_and_children,
     messages_are_edited_in_place,
@@ -88,6 +90,46 @@ async fn conversations_round_trip_update_and_delete(s: &dyn Storage) {
     assert!(!s.delete_conversation(c).await.unwrap());
     assert!(s.get_conversation(c).await.unwrap().is_none());
     assert!(s.get_message(id(1)).await.unwrap().is_none());
+}
+
+async fn creation_keeps_author_note_and_timestamps(s: &dyn Storage) {
+    let owner = user(s, 100).await;
+    let c = s
+        .create_conversation(&Conversation {
+            author_note: "keep me".into(),
+            ..conversation(200, owner)
+        })
+        .await
+        .unwrap();
+    s.add_message(&message(1, c, None, 0)).await.unwrap();
+    s.append_and_advance(&message(2, c, Some(id(1)), 0))
+        .await
+        .unwrap();
+
+    let found = s.get_conversation(c).await.unwrap().unwrap();
+    assert_eq!(found.author_note, "keep me");
+    assert_eq!(found.created_at, at(200));
+    let messages = s.list_messages(c).await.unwrap();
+    for m in &messages {
+        assert_eq!(m.created_at, at(m.id.0), "message {}", m.id.0);
+        assert_eq!(m.updated_at, at(m.id.0), "message {}", m.id.0);
+    }
+    assert_eq!(messages.len(), 2);
+}
+
+async fn titles_change_without_moving_the_leaf(s: &dyn Storage) {
+    let c = chat(s).await;
+    s.append_and_advance(&message(1, c, None, 0)).await.unwrap();
+
+    s.set_title(c, Some("renamed")).await.unwrap();
+    let found = s.get_conversation(c).await.unwrap().unwrap();
+    assert_eq!(found.title.as_deref(), Some("renamed"));
+    assert_eq!(found.active_leaf_id, Some(id(1)));
+
+    s.set_title(c, None).await.unwrap();
+    let found = s.get_conversation(c).await.unwrap().unwrap();
+    assert_eq!(found.title, None);
+    assert_eq!(found.active_leaf_id, Some(id(1)));
 }
 
 async fn conversations_are_listed_most_recent_first(s: &dyn Storage) {

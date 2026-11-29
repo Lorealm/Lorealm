@@ -418,6 +418,36 @@ export type Messages = {
 			loading: string;
 			/** No conversations with this character yet. */
 			empty: string;
+			/** Rename conversation */
+			rename: string;
+			/** Conversation title */
+			titleLabel: string;
+			/** Could not rename conversation */
+			renameFailed: string;
+			/** Export conversation */
+			export: string;
+			/** Lorealm file (keeps every branch) */
+			exportLorealm: string;
+			/** SillyTavern chat */
+			exportSillyTavern: string;
+			/** Could not export conversation */
+			exportFailed: string;
+			/** Export {name} for SillyTavern */
+			exportTitle: (args: { name: string }) => string;
+			/** Lorealm conversation */
+			fileLabel: string;
+			/** SillyTavern chat */
+			sillyTavernLabel: string;
+			/** SillyTavern chat or Lorealm conversation */
+			chatFileLabel: string;
+			/** conversation */
+			fileFallback: string;
+			/** Import a chat from SillyTavern or Lorealm */
+			import: string;
+			/** Could not import conversation */
+			importFailed: string;
+			/** Conversation imported, with some things left out */
+			importedWithNotes: string;
 		};
 	};
 	commands: {

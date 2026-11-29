@@ -192,6 +192,21 @@
 		"messages": "{count, plural, one {# message} other {# messages}}",
 		"delete": "Delete conversation",
 		"loading": "Loading…",
-		"empty": "No conversations with this character yet."
+		"empty": "No conversations with this character yet.",
+		"rename": "Rename conversation",
+		"titleLabel": "Conversation title",
+		"renameFailed": "Could not rename conversation",
+		"export": "Export conversation",
+		"exportLorealm": "Lorealm file (keeps every branch)",
+		"exportSillyTavern": "SillyTavern chat",
+		"exportFailed": "Could not export conversation",
+		"exportTitle": "Export {name} for SillyTavern",
+		"fileLabel": "Lorealm conversation",
+		"sillyTavernLabel": "SillyTavern chat",
+		"chatFileLabel": "SillyTavern chat or Lorealm conversation",
+		"fileFallback": "conversation",
+		"import": "Import a chat from SillyTavern or Lorealm",
+		"importFailed": "Could not import conversation",
+		"importedWithNotes": "Conversation imported, with some things left out"
 	}
 }

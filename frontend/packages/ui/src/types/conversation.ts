@@ -76,6 +76,8 @@ export type ChatEdit =
 	/** Move the active path to run through this message. */
 	| { op: 'activate'; id: Snowflake };
 
+export type ChatFileFormat = 'lorealm' | 'sillytavern';
+
 export interface FullConversation {
 	metadata: Conversation;
 	messages: ConversationMessage[];

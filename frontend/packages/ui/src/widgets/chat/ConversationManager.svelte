@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ConfirmDelete from '#lib/components/ConfirmDelete.svelte';
+	import PopupMenu from '#lib/components/PopupMenu.svelte';
 	import { t } from '#lib/stores/i18n.svelte.js';
 	import { tooltip } from '../../stores/tooltip.svelte.ts';
 	import { useApi } from '#lib/api/client.js';
@@ -9,9 +10,10 @@
 	import { chatStore } from '#lib/stores/chat.svelte.js';
 	import { conversationManager } from '#lib/stores/conversationManager.svelte.js';
 	import { showApiError } from '#lib/stores/errorActions.js';
+	import { exportConversation, importConversation } from '#lib/stores/transfer.js';
 	import type { Snowflake } from '#lib/types/core.js';
 	import type { ConversationMetadata } from '#lib/types/conversation.js';
-	import { Trash2, X } from '@lucide/svelte';
+	import { Download, Pencil, Trash2, Upload, X } from '@lucide/svelte';
 	import { dateTimeMedium, relativeTime } from '#lib/assets/scripts/datetime.js';
 
 	const api = useApi();
@@ -62,6 +64,49 @@
 		conversations = conversations.filter((c) => c.id !== meta.id);
 	}
 
+	async function importChat() {
+		const characterId = conversationManager.characterId;
+		if (!characterId) return;
+		if (await importConversation(characterId)) await load(characterId);
+	}
+
+	let renaming = $state<Snowflake | null>(null);
+	let draft = $state('');
+
+	function startRename(meta: ConversationMetadata) {
+		renaming = meta.id;
+		draft = meta.title ?? '';
+	}
+
+	async function commitRename(meta: ConversationMetadata) {
+		if (renaming !== meta.id) return;
+		
+		renaming = null;
+		
+		const title = draft.trim() || null;
+		if (title === meta.title) return;
+		
+		try {
+			await api.chat.rename(meta.id, title);
+			conversations = conversations.map((c) => (c.id === meta.id ? { ...c, title } : c));
+		} catch (e) {
+			showApiError(e, { title: t.chat.conversations.renameFailed });
+		}
+	}
+
+	function onRenameKey(e: KeyboardEvent, meta: ConversationMetadata) {
+		if (e.key === 'Enter') void commitRename(meta);
+		if (e.key === 'Escape') {
+			e.stopPropagation();
+			renaming = null;
+		}
+	}
+
+	function focus(node: HTMLInputElement) {
+		node.focus();
+		node.select();
+	}
+
 	function onKey(e: KeyboardEvent) {
 		if (e.key === 'Escape') conversationManager.close();
 	}
@@ -81,26 +126,75 @@
 		<div class="modal" role="dialog" aria-modal="true" aria-label={t.chat.conversations.title}>
 			<div class="header">
 				<h2>{t.chat.conversations.title}</h2>
-				<button
-					class="icon-btn"
-					{@attach tooltip(t.common.close)}
-					onclick={() => conversationManager.close()}
-				>
-					<X />
-				</button>
+				<div class="actions">
+					<button
+						class="icon-btn"
+						{@attach tooltip(t.chat.conversations.import)}
+						aria-label={t.chat.conversations.import}
+						onclick={importChat}
+					>
+						<Upload />
+					</button>
+					<button
+						class="icon-btn"
+						{@attach tooltip(t.common.close)}
+						onclick={() => conversationManager.close()}
+					>
+						<X />
+					</button>
+				</div>
 			</div>
 
 			<div class="list">
 				{#each conversations as meta (meta.id)}
 					<div class="row" class:active={meta.id === chatStore.conversationId}>
-						<button type="button" class="pick" onclick={() => open(meta)}>
-							<span class="name">{label(meta)}</span>
-							<span class="meta">
-								{t.chat.conversations.messages({ count: meta.length })}
-								<span class="dot">·</span>
-								{relativeTime(meta.updated_at) ?? ''}
-							</span>
+						{#if renaming === meta.id}
+							<input
+								class="title-input"
+								aria-label={t.chat.conversations.titleLabel}
+								placeholder={label(meta)}
+								bind:value={draft}
+								use:focus
+								onkeydown={(e) => onRenameKey(e, meta)}
+								onblur={() => commitRename(meta)}
+							/>
+						{:else}
+							<button type="button" class="pick" onclick={() => open(meta)}>
+								<span class="name">{label(meta)}</span>
+								<span class="meta">
+									{t.chat.conversations.messages({ count: meta.length })}
+									<span class="dot">·</span>
+									{relativeTime(meta.updated_at) ?? ''}
+								</span>
+							</button>
+						{/if}
+						<button
+							type="button"
+							class="icon-btn"
+							{@attach tooltip(t.chat.conversations.rename)}
+							aria-label={t.chat.conversations.rename}
+							onclick={() => startRename(meta)}
+						>
+							<Pencil size={16} />
 						</button>
+						<PopupMenu
+							title={t.chat.conversations.export}
+							placement="down"
+							items={[
+								{
+									label: t.chat.conversations.exportSillyTavern,
+									icon: undefined,
+									onSelect: () => exportConversation(meta.id, label(meta), 'sillytavern')
+								},
+								{
+									label: t.chat.conversations.exportLorealm,
+									icon: undefined,
+									onSelect: () => exportConversation(meta.id, label(meta), 'lorealm')
+								}
+							]}
+						>
+							{#snippet icon()}<Download size={16} />{/snippet}
+						</PopupMenu>
 						<ConfirmDelete
 							prompt={t.chat.conversations.confirmDelete({ name: label(meta) })}
 							onConfirm={() => remove(meta)}
@@ -164,6 +258,16 @@
 
 	.header h2 {
 		margin: 0;
+	}
+
+	.actions {
+		display: flex;
+		gap: var(--spacing-xs);
+	}
+
+	.title-input {
+		flex: 1;
+		min-width: 0;
 	}
 
 	.list {

@@ -30,6 +30,7 @@ import type {
 import type {
 	ConversationMetadata,
 	ChatEdit,
+	ChatFileFormat,
 	ChatStreamEvent,
 	ConversationMessage,
 	FullConversation,
@@ -349,6 +350,18 @@ export function createApiClient(platform: PlatformAPI) {
 			get: (conversation_id: Snowflake, full: boolean) =>
 				http.get<FullConversation>(`/api/v1/chat/${conversation_id}?full=${full}`),
 			delete: (conversation_id: Snowflake) => http.delete(`/api/v1/chat/${conversation_id}`),
+			rename: (conversation_id: Snowflake, title: string | null) =>
+				http.patch(`/api/v1/chat/${conversation_id}`, { title }),
+			export: (conversation_id: Snowflake, format: ChatFileFormat) =>
+				http.get<{ content: string; warnings: ExportWarning[] }>(
+					`/api/v1/chat/${conversation_id}/export?format=${format}`
+				),
+			import: (character_id: Snowflake, format: ChatFileFormat, content: string) =>
+				http.post<{ id: Snowflake; warnings: ExportWarning[] }>('/api/v1/chat/import', {
+					character_id,
+					format,
+					content
+				}),
 			setAuthorNote: (conversation_id: Snowflake, author_note: string) =>
 				http.patch(`/api/v1/chat/${conversation_id}/author-note`, { author_note }),
 			/** Start a playthrough of a realm. */

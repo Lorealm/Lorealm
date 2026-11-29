@@ -48,6 +48,10 @@ pub enum ChatError {
     Refused(#[from] Refusal),
     #[error("{0} is not a stored image")]
     BadImage(String),
+    #[error("unreadable chat file: {0}")]
+    BadChatFile(String),
+    #[error("only character chats can be exported")]
+    NotExportable,
 }
 
 impl DomainError for ChatError {
@@ -67,6 +71,8 @@ impl DomainError for ChatError {
             Self::NotContinuable(_) => "chat.not_continuable",
             Self::Refused(_) => "chat.refused",
             Self::BadImage(_) => "chat.bad_image",
+            Self::BadChatFile(_) => "chat.bad_file",
+            Self::NotExportable => "chat.not_exportable",
             Self::Storage(_) => "internal",
         }
     }
@@ -85,7 +91,10 @@ impl DomainError for ChatError {
             Self::NotFound(_, _) | Self::NotOwned(_, _) => StatusCode::NOT_FOUND,
             Self::Provider(_) | Self::Connection(_) => StatusCode::BAD_GATEWAY,
             Self::NotContinuable(_) => StatusCode::CONFLICT,
-            Self::Refused(_) | Self::BadImage(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Refused(_) | Self::BadImage(_) | Self::BadChatFile(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            Self::NotExportable => StatusCode::CONFLICT,
             Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -113,6 +122,10 @@ impl DomainError for ChatError {
                 sentence(format!("{} refused your message: {}", r.handle, r.reason))
             }
             Self::BadImage(_) => "That image can't be attached. Upload it again.".into(),
+            Self::BadChatFile(reason) => {
+                sentence(format!("That chat file can't be read: {reason}"))
+            }
+            Self::NotExportable => "Only chats with a single character can be exported.".into(),
             Self::Storage(_) => "An internal error occurred".into(),
         }
     }
@@ -135,7 +148,11 @@ impl DomainError for ChatError {
             Self::Provider(_) | Self::Connection(_) => {
                 Some(ErrorDetails::resource(TargetType::ConnectionProfile))
             }
-            Self::Storage(_) | Self::Refused(_) | Self::BadImage(_) => None,
+            Self::Storage(_)
+            | Self::Refused(_)
+            | Self::BadImage(_)
+            | Self::BadChatFile(_)
+            | Self::NotExportable => None,
         }
     }
 }

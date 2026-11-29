@@ -5,6 +5,7 @@ mod attachments;
 mod blueprint_bundle;
 mod blueprints;
 mod cards;
+mod chat_files;
 mod connections;
 mod harness;
 mod lorebook_versions;

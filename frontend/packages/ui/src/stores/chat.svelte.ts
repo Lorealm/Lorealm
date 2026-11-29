@@ -91,6 +91,18 @@ class ChatStore {
 	/** Every message (including branches) of the active conversation */
 	private _messages = new SvelteMap<Snowflake, ConversationMessage>();
 
+	#children = $derived.by(() => {
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity
+		const index = new Map<Snowflake | null, ConversationMessage[]>();
+		for (const m of this._messages.values()) {
+			const list = index.get(m.parent);
+			if (list) list.push(m);
+			else index.set(m.parent, [m]);
+		}
+		for (const list of index.values()) list.sort((a, b) => a.order - b.order);
+		return index;
+	});
+
 	private _activeLeafId = $state<Snowflake | null>(null);
 
 	private _pending = $state<PendingState | null>(null);
@@ -256,15 +268,11 @@ class ChatStore {
 	}
 
 	#siblingsOf(msg: ConversationMessage): ConversationMessage[] {
-		return [...this._messages.values()]
-			.filter((m) => m.parent === msg.parent)
-			.sort((a, b) => a.order - b.order);
+		return this.#children.get(msg.parent) ?? [];
 	}
 
 	#childrenOf(id: Snowflake): ConversationMessage[] {
-		return [...this._messages.values()]
-			.filter((m) => m.parent === id)
-			.sort((a, b) => a.order - b.order);
+		return this.#children.get(id) ?? [];
 	}
 
 	#descendToLeaf(id: Snowflake): Snowflake {
