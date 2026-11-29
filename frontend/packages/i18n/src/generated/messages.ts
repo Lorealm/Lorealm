@@ -3300,6 +3300,8 @@ export type Messages = {
 			noRealm: string;
 			/** Import */
 			import: string;
+			/** From link */
+			importLink: string;
 		};
 		list: {
 			/** Search… */
@@ -4361,6 +4363,14 @@ export type Messages = {
 		someFailed: string;
 		/** Could not refresh after importing */
 		refreshFailed: string;
+		/** Import from a link */
+		linkTitle: string;
+		/** Paste a link to a character card, lorebook, style or Lorealm export. */
+		linkHint: string;
+		/** Link */
+		linkLabel: string;
+		/** Could not import from that link */
+		linkFailed: string;
 	};
 	weaver: {
 		keywords: {

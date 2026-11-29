@@ -2412,3 +2412,44 @@ async fn a_zip_that_isnt_the_listed_plugin_is_refused() {
     );
     assert!(!dir.join("hello@0.1.0").exists());
 }
+
+#[tokio::test]
+async fn imports_go_to_the_plugin_for_their_host() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+
+    let file = h
+        .plugins
+        .import(h.user, "https://chub.ai/characters/a")
+        .await;
+    let elsewhere = h.plugins.import(h.user, "https://example.org/a.png").await;
+
+    assert_eq!(
+        file.unwrap().unwrap(),
+        b"imported https://chub.ai/characters/a"
+    );
+    assert!(elsewhere.is_none());
+}
+
+#[tokio::test]
+async fn a_later_plugin_importing_from_the_same_host_is_warned() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    h.plugins.prompt_build(h.user, None, prompt()).await;
+    let first = h.plugins.logs(h.user, "hello").await.unwrap();
+    let later = h.plugins.logs(h.user, "hello_addon").await.unwrap();
+
+    use PluginLogSource::Host;
+    assert!(
+        logged(
+            &later,
+            Host,
+            PluginLogLevel::Warn,
+            "`hello` already defines `chub.ai`"
+        ),
+        "{later:#?}"
+    );
+    assert!(!logged(&first, Host, PluginLogLevel::Warn, "chub.ai"));
+}

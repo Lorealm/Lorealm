@@ -270,7 +270,7 @@ impl Guest for Hello {
                 log(Level::Info, "shutting down");
                 Ok(Response::Shutdown)
             }
-            // Test control: refuses `deny me`.
+            Event::Import(url) => Ok(Response::Import(format!("imported {url}").into_bytes())),
             Event::UserMessage(UserInput { content, .. }) => {
                 Ok(Response::UserMessage(match content.as_str() {
                     "deny me" => Verdict::Deny("denied on purpose".into()),

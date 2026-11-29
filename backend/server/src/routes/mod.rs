@@ -10,6 +10,7 @@ mod characters;
 mod chat;
 mod config;
 mod connection;
+mod import_url;
 mod lorebooks;
 mod modules;
 mod persona;
@@ -50,6 +51,10 @@ pub async fn api_routes(app_state: Arc<AppState>, session_state: SessionMiddlewa
         .nest(
             "/lorebooks",
             lorebooks::router(Arc::clone(&app_state), session_state.clone()),
+        )
+        .nest(
+            "/imports",
+            import_url::router(Arc::clone(&app_state), session_state.clone()),
         )
         .nest(
             "/chat",

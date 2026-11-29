@@ -285,6 +285,8 @@ interface types {
         processor(processor-call),
         source(source-call),
         frontend(frontend-call),
+        /// The URL the user is importing from.
+        %import(string),
         custom(custom-event),
         /// Observes a finished reply. Generation doesn't wait for it.
         after-generate(generated),
@@ -322,6 +324,7 @@ interface types {
         processor(json),
         source(list<block>),
         frontend(json),
+        %import(list<u8>),
         custom,
         after-generate,
         message-finalize(string),

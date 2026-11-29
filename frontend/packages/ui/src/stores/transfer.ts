@@ -111,9 +111,26 @@ async function detect(file: File): Promise<Detected | null> {
 	return null;
 }
 
-/**
- * Works out what each file holds, asks to confirm the lot, then imports them.
- */
+function urlFileName(url: string): string {
+	try {
+		const last = new URL(url).pathname.split('/').filter(Boolean).pop();
+		if (last) return decodeURIComponent(last);
+	} catch {
+		// Named after the whole URL instead.
+	}
+	return url;
+}
+
+export async function fileFromUrl(url: string): Promise<File | null> {
+	try {
+		const blob = await useApi().imports.fetch(url);
+		return new File([blob], urlFileName(url), { type: blob.type });
+	} catch (e) {
+		showApiError(e, { title: t.transfer.linkFailed });
+		return null;
+	}
+}
+
 export async function importFiles(files: File[]) {
 	const failed: string[] = [];
 	const notes: string[] = [];

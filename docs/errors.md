@@ -185,6 +185,11 @@ in `contract_surface()`:
 | `character.no_files` | 400 | Import request contained no files. |
 | `context.evaluation_failed` | 400 | ContextWeaver could not build the context. |
 | `context.plugin_failed` | 400 | A ContextWeaver plugin failed. |
+| `import.download_failed` | 502 | A file imported by URL couldn't be downloaded. |
+| `import.host_not_allowed` | 403 | URL imports from that host aren't allowed in `imports.hosts`. |
+| `import.invalid_url` | 400 | The import URL isn't an http(s) link. |
+| `import.plugin_failed` | 502 | The plugin importing from that host failed; its log says why. |
+| `import.too_large` | 413 | A file imported by URL is over `characters.upload_limit_mb`. |
 | `lorebook.evaluation_failed` | 400 | ContextWeaver could not evaluate the lorebook. |
 | `lorebook.invalid_yaml` | 400 | Uploaded lorebook YAML failed to parse. |
 | `tokenizer.empty_file` | 400 | Tokenizer upload was empty. |

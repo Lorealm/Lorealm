@@ -13,6 +13,8 @@ requires = { hello = "^0.1" }
 
 [provides]
 events = ["ping"]
+# The same as `hello`, which loads first.
+import_hosts = ["chub.ai"]
 
 [structure]
 backend = "../hello/target/wasm32-wasip2/release/hello.wasm"

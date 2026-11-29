@@ -846,6 +846,15 @@ impl LoadedPlugin {
         }
     }
 
+    /// Calls the plugin's registered `import` function. Should only be called if
+    /// the Plugin has declared an import through the manifest.
+    pub async fn call_import(&mut self, url: String) -> Result<Vec<u8>, PluginError> {
+        match self.handle(Event::Import(url)).await? {
+            Response::Import(bytes) => Ok(bytes),
+            _ => Err(mismatch("import")),
+        }
+    }
+
     /// Delivers an event emitted under `topic`. Does nothing if the plugin
     /// didn't subscribe to it.
     pub async fn custom_event(
@@ -899,6 +908,7 @@ fn acting(event: &Event) -> (Option<i64>, bool) {
         Event::LorebookActivate(activation) => (activation.conversation, false),
         Event::Source(call) => (call.conversation, false),
         Event::Frontend(call) => (call.conversation, call.blocking),
+        Event::Import(_) => (None, true),
         Event::AfterGenerate(generated) => (Some(generated.conversation), false),
         Event::MessageFinalize(reply) => (Some(reply.conversation), false),
         Event::UserMessage(input) => (Some(input.conversation), false),
@@ -935,7 +945,7 @@ fn ticks(time: Duration) -> u64 {
 
 /// Whether `url` is http(s) to one of `hosts`. A host alone allows the
 /// scheme's default port; `host:port` allows that port.
-fn allowed(hosts: &[String], url: &str) -> bool {
+pub fn allowed(hosts: &[String], url: &str) -> bool {
     let Ok(url) = url::Url::parse(url) else {
         return false;
     };

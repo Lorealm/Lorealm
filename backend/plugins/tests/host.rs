@@ -1167,3 +1167,20 @@ async fn storing_images_needs_permission() {
     assert!(matches!(&result, Err(PluginError::Call(msg)) if msg.contains("media:write")));
     assert!(services.images.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn import_returns_the_file() {
+    let host = host();
+    let package = compile(&host, "hello");
+    let mut plugin = host
+        .instantiate(&package, Arc::new(TestServices::default()))
+        .await
+        .unwrap();
+
+    let file = plugin
+        .call_import("https://chub.ai/characters/a/b".into())
+        .await
+        .unwrap();
+
+    assert_eq!(file, b"imported https://chub.ai/characters/a/b");
+}

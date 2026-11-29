@@ -183,6 +183,15 @@ pub trait Plugin: Sized + Send + 'static {
         unhandled("frontend", call)
     }
 
+    /// Fired when the user imports from a URL on one of the hosts in the
+    /// manifest's `[provides] import_hosts` section.
+    ///
+    /// Should return the raw file as-is. The server automatically tries
+    /// recognizing the file format, and will fail if the data is invalid.
+    fn import(&mut self, url: String) -> Result<Vec<u8>> {
+        unhandled("import", url)
+    }
+
     /// An event the plugin subscribed to with [`host::subscribe`].
     fn custom(&mut self, event: CustomEvent) -> Result<()> {
         unhandled("custom", event)
@@ -347,6 +356,7 @@ pub mod __private {
             Event::Processor(call) => Response::Processor(plugin.processor(call)?.to_string()),
             Event::Source(call) => Response::Source(plugin.source(call)?),
             Event::Frontend(call) => Response::Frontend(plugin.frontend(call)?.to_string()),
+            Event::Import(url) => Response::Import(plugin.import(url)?),
             Event::Custom(event) => {
                 plugin.custom(event)?;
                 Response::Custom

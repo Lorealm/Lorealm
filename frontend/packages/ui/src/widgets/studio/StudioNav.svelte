@@ -3,11 +3,13 @@
 	import { navigator } from '#lib/navigation/navigator.js';
 	import type { StudioSection } from '#lib/navigation/routes.js';
 	import { importFiles } from '#lib/stores/transfer.js';
-	import { Upload } from '@lucide/svelte';
+	import { Link, Upload } from '@lucide/svelte';
+	import ImportLinkModal from './ImportLinkModal.svelte';
 
 	let { section }: { section: StudioSection } = $props();
 
 	let inputEl: HTMLInputElement;
+	let linkOpen = $state(false);
 
 	function onPick(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
@@ -46,7 +48,15 @@
 		<Upload size={16} />
 		<span class="import-label">{t.studio.nav.import}</span>
 	</button>
+	<button class="import link" onclick={() => (linkOpen = true)}>
+		<Link size={16} />
+		<span class="import-label">{t.studio.nav.importLink}</span>
+	</button>
 </nav>
+
+{#if linkOpen}
+	<ImportLinkModal onclose={() => (linkOpen = false)} />
+{/if}
 
 <style>
 	.studioNav {
@@ -74,6 +84,9 @@
 		padding: var(--spacing-sm) var(--spacing-md);
 		margin-left: auto;
 		background-color: var(--color-bg-elevated-3);
+	}
+	.import.link {
+		margin-left: 0;
 	}
 	.tab.active {
 		border-color: currentColor;

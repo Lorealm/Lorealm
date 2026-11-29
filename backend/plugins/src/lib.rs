@@ -5,7 +5,7 @@ mod stage;
 
 pub use host::{
     API_VERSION, CommandContext, HostServices, LoadedPlugin, PluginError, PluginHost,
-    PluginPackage, Registrations, check_api,
+    PluginPackage, Registrations, allowed as host_allowed, check_api,
     lorealm::plugin::types::{
         Block, ChatMessage, CommandSignature, Finalizing, Generated, Hook, HttpRequest,
         HttpResponse, Level, LorebookActivation, LorebookEntry, Message, MessageRange, Param,

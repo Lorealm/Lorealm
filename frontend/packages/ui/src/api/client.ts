@@ -324,7 +324,6 @@ export function createApiClient(platform: PlatformAPI) {
 				http.putBlob<AvatarUpdateResponse>(`/api/v1/characters/${characterId}/image`, update),
 			import: (card: Blob, options: ImportOptions = {}) =>
 				http.putBlob<ImportCharResponse>(`/api/v1/characters/import${importQuery(options)}`, card),
-			/** Imports every card in one request. Results come back in the order given. */
 			importBatch: (cards: Blob[], options: ImportOptions = {}) =>
 				http.putBlob<ImportCharResponse>(
 					`/api/v1/characters/importBatch${importQuery(options)}`,
@@ -518,6 +517,10 @@ export function createApiClient(platform: PlatformAPI) {
 			toggle: (widget_id: Snowflake, enabled: boolean) =>
 				http.patch(`/api/v1/widgets/${widget_id}`, { enabled }),
 			delete: (widget_id: Snowflake) => http.delete(`/api/v1/widgets/${widget_id}`)
+		},
+		imports: {
+			/** The file at `url`, from a plugin that imports from its host or the server's allowed hosts. */
+			fetch: (url: string) => http.getBlob(`/api/v1/imports/fetch?url=${encodeURIComponent(url)}`)
 		},
 		transfer: {
 			export: (kind: TransferKind, id: Snowflake) =>

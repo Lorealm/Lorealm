@@ -1,5 +1,6 @@
 mod characters;
 mod hosting;
+mod imports;
 mod plugins;
 mod rate_limit;
 mod session;
@@ -16,6 +17,7 @@ use std::{
 
 pub use characters::*;
 pub use hosting::{HostingConfig, OpenFileLimit};
+pub use imports::ImportConfig;
 use indexmap::IndexMap;
 pub use plugins::PluginConfig;
 pub use rate_limit::*;
@@ -101,6 +103,7 @@ impl ConfigProvider {
         provider.register::<CharacterConfig>();
         provider.register::<TokenizerConfig>();
         provider.register::<PluginConfig>();
+        provider.register::<ImportConfig>();
         provider.register::<TaskConfig>();
         provider.register::<RateLimitConfig>();
 

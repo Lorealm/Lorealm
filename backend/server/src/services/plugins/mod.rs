@@ -76,6 +76,8 @@ pub struct InstalledPlugin {
     pub has_settings: bool,
     /// Where it may send requests.
     pub hosts: Vec<String>,
+    /// The hosts it imports characters and lorebooks from.
+    pub import_hosts: Vec<String>,
     /// Installed for development, so it can be reloaded from its folder.
     pub dev: bool,
 }
@@ -118,6 +120,8 @@ pub struct FrontendEvent {
 struct Mounted {
     user_id: Snowflake,
     plugins: Vec<(String, LoadedPlugin)>,
+    /// Each loaded plugin's `[provides] import_hosts`, in load order.
+    importers: Vec<(String, Vec<String>)>,
     last_used: Instant,
     logs: Arc<PluginLogs>,
 }
@@ -338,6 +342,7 @@ impl PluginService {
                         .collect(),
                     api_keys: package.manifest.definitions.api_keys.clone(),
                     hosts: package.manifest.network.hosts.clone(),
+                    import_hosts: package.manifest.provides.import_hosts.clone(),
                     dev: self.is_dev(&handle, &version),
                     has_settings: self
                         .version_dir(&handle, &version)
@@ -588,6 +593,29 @@ impl PluginService {
             .map_err(|e| PluginError::CallFailed(handle.to_owned(), e))?;
         serde_json::from_str(&json)
             .map_err(|_| PluginError::CallFailed(handle.to_owned(), "returned invalid JSON".into()))
+    }
+
+    pub async fn import(
+        &self,
+        user_id: Snowflake,
+        url: &str,
+    ) -> Option<Result<Vec<u8>, PluginError>> {
+        let slot = self.mount(user_id).await;
+        let mut guard = slot.lock().await;
+        let mounted = guard.as_mut()?;
+        let handle = mounted
+            .importers
+            .iter()
+            .find(|(_, hosts)| lorealm_plugins::host_allowed(hosts, url))?
+            .0
+            .clone();
+        let url = url.to_owned();
+        Some(
+            mounted
+                .call(&handle, async |p| p.call_import(url).await)
+                .await
+                .map_err(|e| PluginError::CallFailed(handle, e)),
+        )
     }
 
     /// What the user's plugins send their frontends from now on. Events
@@ -1001,11 +1029,14 @@ impl PluginService {
         let key_types = Arc::new(key_types);
 
         let mut plugins = Vec::new();
+        let mut importers: Vec<(String, Vec<String>)> = Vec::new();
         for package in loaded {
             let handle = package.manifest.plugin.handle.clone();
+
             let settings = self
                 .version_dir(&handle, &package.manifest.plugin.version)
                 .join(&package.manifest.structure.settings);
+
             let services = Arc::new(UserServices {
                 user_id,
                 handle: handle.clone(),
@@ -1022,11 +1053,28 @@ impl PluginService {
                 user_agent: fetch::user_agent(&handle, &package.manifest.plugin.version),
                 frontend: self.frontend.clone(),
             });
+
             let Ok(mut plugin) = self.host.instantiate(package, services).await else {
                 continue;
             };
+
             let version = package.manifest.plugin.version.to_string();
+
             if self.upgrade(user_id, &handle, &version, &mut plugin).await {
+                let hosts = &package.manifest.provides.import_hosts;
+                for host in hosts {
+                    if let Some((first, _)) = importers.iter().find(|(_, h)| h.contains(host)) {
+                        let message = format!(
+                            "The Plugin `{first}` already defines `{host}`, and is higher in the load order than this Plugin. This means imports will never reach this Plugin."
+                        );
+                        self.logs.host(user_id, &handle, Level::Warn, message).await;
+                    }
+                }
+
+                if !hosts.is_empty() {
+                    importers.push((handle.clone(), hosts.clone()));
+                }
+
                 plugins.push((handle, plugin));
             }
         }
@@ -1034,6 +1082,7 @@ impl PluginService {
         *guard = Some(Mounted {
             user_id,
             plugins,
+            importers,
             last_used: Instant::now(),
             logs: Arc::clone(&self.logs),
         });
