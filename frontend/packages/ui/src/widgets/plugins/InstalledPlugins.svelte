@@ -10,7 +10,7 @@
 	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 	import { configStore } from '#lib/stores/serverConfig.svelte.js';
 	import type { InstalledPlugin } from '#lib/types/plugins.js';
-	import { canInstall, change, installListed } from './actions.svelte.js';
+	import { canInstall, change, installListed, problemText } from './actions.svelte.js';
 
 	const api = useApi();
 
@@ -145,6 +145,7 @@
 				<button type="button" class="meta" onclick={() => navigator.start().plugins(plugin.handle)}>
 					<span class="name">{plugin.name} <span class="muted">{plugin.version}</span></span>
 					{#if plugin.description}<span class="muted description">{plugin.description}</span>{/if}
+					{#if plugin.problem}<span class="problem">{problemText(plugin.problem)}</span>{/if}
 				</button>
 				<div class="rowActions">
 					{#if listed}
@@ -168,6 +169,7 @@
 						type="button"
 						class="outline"
 						class:on={plugin.enabled}
+						disabled={!plugin.enabled && !!plugin.problem}
 						onclick={() => act(() => api.plugins.toggle(plugin.handle, !plugin.enabled))}
 					>
 						{#if plugin.enabled}<Check size={14} /> {t.plugins.enabled}{:else}{t.plugins
@@ -340,6 +342,10 @@
 	}
 	.muted {
 		color: var(--color-text-muted);
+		font-size: var(--font-size-sm);
+	}
+	.problem {
+		color: var(--color-warning-text);
 		font-size: var(--font-size-sm);
 	}
 	.rowActions {

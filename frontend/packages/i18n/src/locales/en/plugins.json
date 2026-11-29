@@ -64,6 +64,11 @@
 	"repository": "Repository",
 	"permissionsTitle": "Permissions",
 	"sendRequestsTo": "Send requests to",
+	"importsFrom": "Imports links from",
+	"problems": {
+		"api": "This plugin was built for plugin API {api}, which this server doesn't run.",
+		"broken": "This plugin couldn't be loaded."
+	},
 	"none": "None.",
 	"noReadme": "This plugin has no README.",
 	"notInstalled": "This plugin isn't installed.",

@@ -20,7 +20,7 @@ use crate::{
         chat::{CancelGuard, PromptMessage},
         commands::Generation,
         context_template::PromptRole,
-        plugins::{PluginService, UserVocabulary},
+        plugins::{LoadProblem, PluginService, UserVocabulary},
         state::StateService,
         weaver::{WeaverHost, WeaverProfile, compile_template},
     },
@@ -786,6 +786,42 @@ async fn a_plugin_built_for_another_api_is_refused() {
         "{result:?}"
     );
     assert!(!dir.join("hello@0.1.0").exists());
+}
+
+#[tokio::test]
+async fn an_installed_plugin_that_cannot_load_is_still_listed() {
+    let h = harness().await;
+    let dir = fresh_dir();
+    let before = service(&h, dir.clone(), PluginConfig::default());
+    before
+        .install_from_source(h.user, hello_source("0.1.0"))
+        .await
+        .unwrap();
+    before.enable(h.user, "hello").await.unwrap();
+    let path = dir.join("hello@0.1.0/manifest.toml");
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        manifest.replace(r#"api = "0.2.0""#, r#"api = "0.0.9""#),
+    )
+    .unwrap();
+
+    // A new service, as after a server upgrade.
+    let plugins = service(&h, dir, PluginConfig::default());
+    let outdated = plugins.list(h.user, false).await.unwrap();
+    std::fs::write(&path, "not a manifest").unwrap();
+    let unreadable = plugins.list(h.user, false).await.unwrap();
+    plugins.disable(h.user, "hello").await.unwrap();
+    let disabled = plugins.list(h.user, false).await.unwrap();
+
+    assert_eq!(outdated[0].info.name, "Hello");
+    assert!(outdated[0].enabled);
+    assert!(
+        matches!(&outdated[0].problem, Some(LoadProblem::Api { api }) if api.to_string() == "0.0.9")
+    );
+    assert_eq!(unreadable[0].info.handle, "hello");
+    assert!(matches!(unreadable[0].problem, Some(LoadProblem::Broken)));
+    assert!(!disabled[0].enabled);
 }
 
 #[tokio::test]

@@ -1493,6 +1493,14 @@ export type Messages = {
 		permissionsTitle: string;
 		/** Send requests to */
 		sendRequestsTo: string;
+		/** Imports links from */
+		importsFrom: string;
+		problems: {
+			/** This plugin was built for plugin API {api}, which this server doesn't run. */
+			api: (args: { api: string }) => string;
+			/** This plugin couldn't be loaded. */
+			broken: string;
+		};
 		/** None. */
 		none: string;
 		/** This plugin has no README. */

@@ -80,6 +80,17 @@ pub struct InstalledPlugin {
     pub import_hosts: Vec<String>,
     /// Installed for development, so it can be reloaded from its folder.
     pub dev: bool,
+    /// Why this server can't load it, if it can't.
+    pub problem: Option<LoadProblem>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LoadProblem {
+    /// It was built for another plugin API.
+    Api { api: Version },
+    /// Anything else. The server log says what.
+    Broken,
 }
 
 /// A gate hook's refusal.
@@ -348,19 +359,81 @@ impl PluginService {
                         .version_dir(&handle, &version)
                         .join(&package.manifest.structure.settings)
                         .is_file(),
+                    problem: None,
                 }),
-                Err(err) => tracing::warn!(%handle, error = %err, "skipping plugin"),
+                // Still listed, so the user can disable or update it.
+                Err(err) => {
+                    tracing::warn!(%handle, error = %err, "failed to load plugin");
+                    let enabled = enabled.iter().any(|p| p.handle == handle);
+                    installed.push(self.unloadable(handle, version, enabled, err));
+                }
             }
         }
         Ok(installed)
+    }
+
+    /// The listing of a plugin that failed to load
+    fn unloadable(
+        &self,
+        handle: String,
+        version: Version,
+        enabled: bool,
+        err: PluginError,
+    ) -> InstalledPlugin {
+        let problem = match err {
+            PluginError::Invalid(_, lorealm_plugins::PluginError::Api { plugin }) => {
+                LoadProblem::Api { api: plugin }
+            }
+            _ => LoadProblem::Broken,
+        };
+
+        let manifest = Manifest::from_dir(&self.version_dir(&handle, &version)).ok();
+
+        let (mut info, hosts, import_hosts) = match manifest {
+            Some(m) => (m.plugin, m.network.hosts, m.provides.import_hosts),
+            None => {
+                let info = PluginInfo {
+                    name: handle.clone(),
+                    handle: String::new(),
+                    description: String::new(),
+                    tags: Vec::new(),
+                    author: String::new(),
+                    version: version.clone(),
+                    api: lorealm_plugins::API_VERSION,
+                    permissions: Vec::new(),
+                };
+                (info, Vec::new(), Vec::new())
+            }
+        };
+        
+        let dev = self.is_dev(&handle, &version);
+        let latest = self.latest(&handle);
+        
+        info.handle = handle;
+        info.version = version;
+        
+        InstalledPlugin {
+            info,
+            enabled,
+            latest,
+            slots: Vec::new(),
+            api_keys: Vec::new(),
+            has_settings: false,
+            hosts,
+            import_hosts,
+            dev,
+            problem: Some(problem),
+        }
     }
 
     pub async fn enable(&self, user_id: Snowflake, handle: &str) -> Result<(), PluginError> {
         let version = self
             .latest(handle)
             .ok_or_else(|| PluginError::NotFound(handle.to_owned()))?;
+       
         let package = self.package(handle, &version).await?;
         let enabled = self.storage.list_user_plugins(user_id).await?;
+
         if enabled.iter().any(|p| p.handle == handle) {
             return Ok(());
         }

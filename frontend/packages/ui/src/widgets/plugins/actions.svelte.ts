@@ -1,11 +1,19 @@
 import { useApi } from '#lib/api/client.js';
+import { t } from '#lib/stores/i18n.svelte.js';
 import { configStore } from '#lib/stores/serverConfig.svelte.js';
 import { marketplaceStore } from '#lib/stores/marketplace.svelte.js';
 import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 import { Permission } from '#lib/types/permissions.js';
+import type { PluginProblem } from '#lib/types/plugins.js';
 
 export function canInstall(): boolean {
 	return configStore.can(Permission.INSTALL_PLUGINS) || configStore.can(Permission.BUILD_PLUGINS);
+}
+
+export function problemText(problem: PluginProblem): string {
+	return problem.kind === 'api'
+		? t.plugins.problems.api({ api: problem.api })
+		: t.plugins.problems.broken;
 }
 
 export async function change(change: () => Promise<unknown>): Promise<string> {

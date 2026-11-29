@@ -54,6 +54,8 @@ pub struct ListedVersion {
     #[serde(default)]
     pub hosts: Vec<String>,
     #[serde(default)]
+    pub import_hosts: Vec<String>,
+    #[serde(default)]
     pub slots: serde_json::Value,
     #[serde(default)]
     pub requires: serde_json::Value,

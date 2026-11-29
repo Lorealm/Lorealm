@@ -72,9 +72,15 @@ export interface InstalledPlugin {
 	has_settings: boolean;
 	/** Where it may send requests. */
 	hosts: string[];
+	/** The hosts it imports links from. */
+	import_hosts: string[];
 	/** Installed for development. */
 	dev: boolean;
+	/** Why the server can't load it. */
+	problem: PluginProblem | null;
 }
+
+export type PluginProblem = { kind: 'api'; api: string } | { kind: 'broken' };
 
 /** One release of a plugin the marketplace lists. */
 export interface ListedVersion {
@@ -90,6 +96,8 @@ export interface ListedVersion {
 	permissions: string[];
 	/** Where it may send requests. */
 	hosts: string[];
+	/** The hosts it imports links from. */
+	import_hosts: string[];
 }
 
 /** A plugin the marketplace lists. */
