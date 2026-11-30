@@ -735,3 +735,148 @@ async fn a_templates_text_is_weaver_over_the_agents_view() {
     );
     assert_eq!(prompt[1]["content_ref"], "Verbatim");
 }
+
+#[tokio::test]
+async fn a_characters_fields_can_be_overridden_mid_run() {
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("Noted.").await).await;
+
+    let template = h.template(h.user, "Card").await;
+    let mut stored = h.store.get_template(template).await.unwrap().unwrap();
+    stored.nodes_json = json!([
+        ContextNode::source(&h.snow, "Definition", "", "character", "definition"),
+        ContextNode::text(
+            &h.snow,
+            "Names",
+            "",
+            "{{char:name}} speaks to {{user:name}}.",
+            PromptRole::System,
+        ),
+    ]);
+    h.store.save_template(&stored).await.unwrap();
+
+    let scout = h.character(h.user, "Scout").await;
+    let document = format!(
+        r##"{{
+  name: "Masks"
+  agents: [
+    {{
+      handle: "masker"
+      name: "Masker"
+      kind: "script"
+      script: r#"$[set_var("user:name", "Wren")]"#
+    }}
+    {{
+      handle: "scout"
+      name: "Scout"
+      kind: "llm"
+      character_id: "{scout}"
+      template_id: "{template}"
+      properties: {{ name: "Hawk", description: "A hawk in a scout's coat." }}
+    }}
+    {{ handle: "you", name: "You", kind: "player" }}
+  ]
+}}"##
+    );
+    let convo = counting_house(&h, &document).await;
+
+    // The script goes first and renames the player.
+    turn(&h, convo, json!({})).await.unwrap();
+    let world = h
+        .chat
+        .agent_state(convo, "you", h.user, None)
+        .await
+        .unwrap();
+    assert_eq!(world["agents"]["you"]["name"], json!("Wren"));
+
+    let events = turn(&h, convo, json!({})).await.unwrap();
+    let started = events.iter().find(|e| e["type"] == "turn_started").unwrap();
+    assert_eq!(started["name"], json!("Hawk"));
+
+    let [reply] = messages(&events).try_into().unwrap();
+    assert_eq!(reply.metadata["agent_name"], json!("Hawk"));
+
+    let prompt = prompt_of(&h, &reply).await;
+    let context = prompt.to_string();
+    assert!(context.contains("Hawk speaks to Wren."), "{context}");
+    // The card cannot reproduce an override, so the trace keeps the text.
+    assert_eq!(prompt[0]["content"], json!("A hawk in a scout's coat."));
+    assert_eq!(prompt[0]["content_ref"], "Verbatim");
+}
+
+#[tokio::test]
+async fn a_lorebook_entry_reads_and_overrides_char() {
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("It sleeps.").await).await;
+
+    let book = h.lorebook(h.user, "Bestiary").await;
+    let mut stored = h.store.get_lorebook(book).await.unwrap().unwrap();
+    stored.entries.push(LorebookEntry {
+        id: h.snow.generate(),
+        lorebook_id: book,
+        entry_id: "dragon".into(),
+        source: "---\nid: dragon\nkeywords: [\"dragon\"]\n---\n{{char:name}} eyes the dragon.$[set_var(\"char:mood\", \"wary\")]\n".into(),
+    });
+    h.store
+        .save_lorebook(&stored, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
+    h.store
+        .set_enabled_lorebooks(h.user, &[book])
+        .await
+        .unwrap();
+
+    let sayuri = h.character(h.user, "Sayuri").await;
+    let mut character = h.store.get_character(sayuri).await.unwrap().unwrap();
+    let greeting = h.snow.generate();
+    character.definition.greetings.push(Greeting {
+        id: greeting,
+        order: 0,
+        text: "Welcome back.".into(),
+    });
+    h.store
+        .save_character(&character, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
+    let convo = h
+        .chat
+        .start_with_character(h.user, sayuri, None, greeting, String::new())
+        .await
+        .expect("starts")
+        .metadata
+        .id;
+
+    let events = turn(&h, convo, json!({ "content": "Is there a dragon here?" }))
+        .await
+        .unwrap();
+    let [_, reply] = messages(&events).try_into().unwrap();
+    let prompt = prompt_of(&h, &reply).await;
+    assert!(
+        prompt.to_string().contains("Sayuri eyes the dragon."),
+        "{prompt}"
+    );
+
+    let cast = h.chat.cast(convo, h.user).await.unwrap();
+    let handle = &cast
+        .agents
+        .iter()
+        .find(|a| a.character_id == Some(sayuri))
+        .unwrap()
+        .handle;
+    let state = h
+        .store
+        .get_message_state(reply.id)
+        .await
+        .unwrap()
+        .expect("the reply has a state row");
+
+    assert!(!state.persistent.writes.contains_key("char"));
+    assert!(!state.persistent.writes.contains_key("user"));
+    let world = h
+        .chat
+        .agent_state(convo, handle, h.user, None)
+        .await
+        .unwrap();
+    assert_eq!(world["agents"][handle]["mood"], json!("wary"), "{world:?}");
+    assert!(world["agents"][handle].get("name").is_none(), "{world:?}");
+}

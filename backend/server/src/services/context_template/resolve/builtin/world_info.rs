@@ -17,7 +17,7 @@ use crate::{
             BlockPart, ContentRef, PromptTurn, SettingDefinition, SettingType, SourceDefinition,
             SourceNodeDefinition, SourceType, to_weaver_lorebook, weaver::stdlib::StdlibPlugin,
         },
-        state::{CapturedState, StatePool, StateService},
+        state::{CapturedState, StatePool, StateService, write_var},
     },
     util::weaver::{json_to_weaver, weaver_to_json},
 };
@@ -222,6 +222,7 @@ impl WorldInfoResolver {
 
         weaver.set_tokenizer(Box::new(tokenizer));
         weaver.register_plugin(StdlibPlugin)?;
+
         if let Some(plugins) = &ctx.plugins {
             weaver.register_plugin(plugins.clone())?;
         }
@@ -235,12 +236,30 @@ impl WorldInfoResolver {
         }
 
         let state = ctx.state;
+        let homes = ctx.variables.homes();
 
-        for (scope, _) in ctx.variables.iter() {
+        let (homed, fixed): (Vec<_>, Vec<_>) = ctx
+            .variables
+            .effective()
+            .into_iter()
+            .partition(|(scope, _)| homes.of(scope).is_some());
+
+        for (scope, _) in &fixed {
             weaver.reserve_namespace(scope, NamespaceAccess::ReadOnly);
         }
+        for scope in ["char", "user"] {
+            weaver.reserve_namespace(scope, NamespaceAccess::ReadWrite);
+        }
 
-        weaver.restore_persistent(to_weaver_snapshot(&state.persistent)?);
+        let mut input = state.persistent.clone();
+        for (scope, vars) in &homed {
+            let ns = input.entry(scope.clone()).or_default();
+            for (name, value) in vars {
+                write_var(ns, name, &weaver_to_json(value)?);
+            }
+        }
+
+        weaver.restore_persistent(to_weaver_snapshot(&input)?);
 
         for (sf, act) in &state.activation {
             if let Some(&bid) = book_ids.get(sf) {
@@ -249,7 +268,7 @@ impl WorldInfoResolver {
             }
         }
 
-        for (scope, vars) in ctx.variables.iter() {
+        for (scope, vars) in &fixed {
             for (name, value) in vars {
                 weaver.set_variable(scope, name, value.clone());
             }
@@ -272,10 +291,13 @@ impl WorldInfoResolver {
 
         let exported = weaver.export_persistent();
         let output_pool = to_state_pool(&exported)?;
-        let persistent = self.state.diff(&state.persistent, &output_pool);
+        let mut persistent = self.state.diff(&input, &output_pool);
+
+        homes.rehome(&mut persistent);
 
         let states = weaver.activation_states();
         let mut activation = HashMap::with_capacity(book_ids.len());
+
         for (&sf, &bid) in &book_ids {
             let weaver_act = &states[bid.0];
             activation.insert(sf, weaver_activation_to_storage(weaver_act)?);

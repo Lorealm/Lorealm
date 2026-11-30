@@ -563,17 +563,28 @@ impl ChatService {
         user_id: Snowflake,
         at: Option<Snowflake>,
     ) -> Result<StatePool, ChatError> {
-        let agent = self.cast_member(convo_id, handle, user_id).await?;
+        let cast = self.cast(convo_id, user_id).await?;
+
+        let agent = cast
+            .agents
+            .iter()
+            .find(|a| a.handle == handle)
+            .ok_or_else(|| RealmError::NoSuchAgent(handle.to_string()))?;
+       
         let path = match at {
             Some(message_id) => self.get_path_to(convo_id, message_id, user_id).await?,
             None => self.storage.get_active_path(convo_id).await?,
         };
+
         let ids: Vec<Snowflake> = path.iter().map(|m| m.id).collect();
         let world = self.state.reconstruct(&ids).await?.persistent;
 
         // Same projection the agent's own prompt sees
-        let mut slice = weaver::slice(&world, &weaver::read_scopes_of(&agent));
-        weaver::inject_self_alias(&agent, &mut slice);
+        let player = weaver::first_player(&cast);
+        let mut slice = weaver::slice(&world, &weaver::read_scopes_of(agent, player));
+
+        weaver::inject_self_alias(agent, &mut slice);
+
         Ok(slice)
     }
 
@@ -587,6 +598,7 @@ impl ChatService {
         let agent = self.cast_member(convo_id, handle, user_id).await?;
 
         let mut actions = Vec::new();
+
         for binding in self.tool_bindings(&agent).await? {
             let Some(tool) = self.bound_tool(binding.tool_id).await? else {
                 continue;
@@ -600,6 +612,7 @@ impl ChatService {
                 event_channel: binding.event_channel,
             });
         }
+
         Ok(actions)
     }
 
@@ -705,7 +718,9 @@ impl ChatService {
             .iter()
             .map(|_| self.snowflake.generate())
             .collect();
+
         let mut orders: HashMap<Option<usize>, i32> = HashMap::new();
+
         let messages: Vec<ConversationMessage> = chat
             .messages
             .into_iter()
@@ -727,6 +742,7 @@ impl ChatService {
                 }
             })
             .collect();
+
         let leaf = chat.active_leaf.map(|i| ids[i]);
 
         if let Err(e) = self.conversations.import(convo.id, &messages, leaf).await {
@@ -753,6 +769,7 @@ impl ChatService {
         if convo.character_id.is_none() {
             return Err(ChatError::NotExportable);
         }
+
         let cast = self.cast_of(convo_id).await?;
         let name_of = |pick: fn(&RealmAgent) -> bool, fallback: &str| {
             cast.agents
@@ -760,8 +777,10 @@ impl ChatService {
                 .find(|a| pick(a))
                 .map_or_else(|| fallback.to_owned(), |a| a.name.clone())
         };
+
         let user_name = name_of(|a| matches!(a.kind, AgentKind::Player), "User");
         let char_name = name_of(|a| a.character_id.is_some(), "Character");
+
         let messages = self.storage.list_messages(convo_id).await?;
 
         Ok(match format {
@@ -816,7 +835,9 @@ impl ChatService {
             .filter(|b| widgets.iter().all(|w| w.name != b.name))
             .cloned()
             .collect();
+
         widgets.extend(builtins);
+
         for &id in attached {
             if widgets.iter().any(|w| w.id == id) {
                 continue;
@@ -838,6 +859,7 @@ impl ChatService {
         let mut renders = Vec::new();
         let mut tools = Vec::new();
         let mut catalog = Vec::new();
+
         for w in widgets {
             if w.placement == WidgetPlacement::Attachment {
                 catalog.push(AttachmentSpec::from(&w));
@@ -855,6 +877,7 @@ impl ChatService {
                 }
             }
         }
+
         Ok(ActiveWidgets {
             prompts,
             renders,
@@ -881,10 +904,12 @@ impl ChatService {
             Some((cid, cvid)) => Some(self.characters.load_version(cid, cvid, spec.owner).await?),
             None => None,
         };
+
         let persona = match spec.persona_id {
             Some(id) => Some(self.personas.get_persona(id, spec.owner).await?),
             None => None,
         };
+
         let template = {
             let db = self
                 .storage
@@ -896,17 +921,21 @@ impl ChatService {
                 ))?;
             ContextTemplate::from_db(db)?
         };
+
         let counter = self
             .tokenizers
             .load_counter(spec.tokenizer_id, spec.owner)
             .await?;
+
         let tokenizer = Arc::clone(&counter.tokenizer);
 
         let plugins = self
             .plugins
             .vocabulary_with(spec.owner, &cast.modules)
             .await;
+
         let widget_renders = render_widgets(widget_renders, &baseline.persistent, plugins.as_ref());
+
         let sources = match &plugins {
             Some(plugins) => {
                 let mut sources = (*self.sources).clone();
@@ -928,11 +957,15 @@ impl ChatService {
                 lorebook_state: Mutex::new(None),
                 lorebook_ids: spec.lorebook_ids.as_deref(),
                 tokenizer: &tokenizer,
-                variables: self.variables.snapshot(&VariableContext {
-                    character: character.as_ref(),
-                    persona: persona.as_ref(),
-                    cast: Some(cast),
-                }),
+                variables: self
+                    .variables
+                    .snapshot(&VariableContext {
+                        character: character.as_ref(),
+                        persona: persona.as_ref(),
+                        cast: Some(cast),
+                        agent: Some(agent),
+                    })
+                    .housed(weaver::homes_of(cast, agent), &baseline.persistent),
                 widget_prompts,
                 widget_renders: &widget_renders,
                 author_note,
@@ -954,11 +987,13 @@ impl ChatService {
         if profile.token_budget > 0 {
             evaluator = evaluator.budget(profile.token_budget as u32);
         }
+
         let ContextEvalResult {
             messages,
             trace,
             usage,
         } = evaluator.build().evaluate(trace)?;
+
         let messages = self
             .plugins
             .prompt_build(spec.owner, conversation, messages)
@@ -980,6 +1015,7 @@ impl ChatService {
         convo_id: Snowflake,
     ) -> Option<(CancellationToken, CancelGuard)> {
         let cancel = CancellationToken::new();
+
         match self.cancellations.entry(convo_id) {
             dashmap::Entry::Occupied(_) => None,
             dashmap::Entry::Vacant(slot) => {
@@ -998,10 +1034,12 @@ impl ChatService {
     pub(crate) fn begin_cancel(&self, convo_id: Snowflake) -> (CancellationToken, CancelGuard) {
         let cancel = CancellationToken::new();
         self.cancellations.insert(convo_id, cancel.clone());
+
         let guard = CancelGuard {
             map: Arc::clone(&self.cancellations),
             key: convo_id,
         };
+
         (cancel, guard)
     }
 
@@ -1052,10 +1090,12 @@ impl ChatService {
             .get("max_tool_rounds")
             .and_then(|v| v.as_u64())
             .map_or(DEFAULT_TOOL_ROUNDS, |n| n as usize);
+
         let mut common: lorealm_providers::CommonParams =
             serde_json::from_value(connection.profile.common_params.clone()).map_err(|e| {
                 ChatError::Connection(format!("Failed to deserialize common params: {e}"))
             })?;
+
         crate::services::connection::apply_custom_fields(
             &connection.profile.common_params,
             &mut common,
@@ -1075,6 +1115,7 @@ impl ChatService {
                 content: vec![ContentBlock::Text { text: m.content }],
             })
             .collect();
+
         attach_images(&mut messages, self.image_blocks(images).await?);
 
         let mut registry = lorealm_providers::ToolRegistry::new();
@@ -1083,6 +1124,7 @@ impl ChatService {
         let offers_tools = policy.tool_ids.as_ref().is_none_or(|ids| !ids.is_empty())
             || !policy.attachments.is_empty()
             || !policy.extra_tool_ids.is_empty();
+
         let plugins = match offers_tools {
             true => self.plugins.vocabulary_with(owner, &policy.modules).await,
             false => None,
@@ -1112,6 +1154,7 @@ impl ChatService {
         let host = host.build();
         let module_values = host.module_exports();
         let (weaver_registry, sinks, state) = host.into_shared();
+
         let widget_sink = sinks.widgets;
         let effect_sink = sinks.effects;
 
@@ -1119,12 +1162,14 @@ impl ChatService {
             None => self.tools.list_enabled(owner).await?,
             Some(ids) => {
                 let mut rows = Vec::with_capacity(ids.len());
+
                 for id in ids {
                     rows.push(match builtin_tool(*id) {
                         Some(tool) => tool,
                         None => self.tools.get_tool(*id, owner).await?,
                     });
                 }
+
                 rows
             }
         };
@@ -1188,14 +1233,17 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: OpenRouterOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = OpenRouterProvider::new(http_client, api_key.as_str(), model)
                     .with_request_modifier(|b| {
                         b.header("X-OpenRouter-Title", "Lorealm")
                             .header("HTTP-Referer", "https://github.com/Lorealm/Lorealm")
                     });
+
                 run_inference(
                     provider,
                     messages,
@@ -1216,12 +1264,14 @@ impl ChatService {
                 let pp: OpenAiOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = OpenAiProvider::new(
                     http_client,
                     model,
                     pp.base_url.clone(),
                     api_key.map(|key| key.to_string()),
                 );
+
                 run_inference(
                     provider,
                     messages,
@@ -1240,15 +1290,18 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: AnthropicOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = AnthropicProvider::new(
                     http_client,
                     model,
                     pp.base_url.clone(),
                     api_key.as_str(),
                 );
+
                 run_inference(
                     provider,
                     messages,
@@ -1267,11 +1320,11 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: VertexOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
-                // A profile holds one long-lived secret, which rules out
-                // access tokens: they expire within the hour.
+
                 let provider = VertexProvider::new(
                     http_client,
                     model,
@@ -1279,6 +1332,7 @@ impl ChatService {
                     pp.project_id.clone(),
                     pp.location.clone(),
                 );
+
                 run_inference(
                     provider,
                     messages,
@@ -1297,11 +1351,14 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: GeminiOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider =
                     GeminiProvider::new(http_client, model, pp.base_url.clone(), api_key.as_str());
+
                 run_inference(
                     provider,
                     messages,
@@ -1316,16 +1373,17 @@ impl ChatService {
                 )
                 .await
             }
-            // Hosted OpenAI-compatible services: the `openai` client at a
-            // fixed endpoint.
             other if let Some(preset) = crate::services::connection::openai_preset(other) => {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: OpenAiOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = preset.provider(http_client, model, &pp, Some(api_key.to_string()));
+
                 run_inference(
                     provider,
                     messages,
@@ -1380,9 +1438,6 @@ impl ChatService {
             let Some(event) = next else { break };
             match event? {
                 InferEvent::Text(delta) => out.push_str(&delta),
-                // Reasoning is the model thinking, not the model answering;
-                // widgets, tool calls and effects cannot arise with no tools
-                // offered.
                 InferEvent::Reasoning(_)
                 | InferEvent::Widget(_)
                 | InferEvent::ToolCall(_)

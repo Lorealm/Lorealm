@@ -274,7 +274,7 @@ impl WeaverBuilder {
         self
     }
 
-    /// Read-only host values such as `{{char:name}}` and `{{user:name}}`.
+    /// Host values such as `{{char:name}}` and `{{user:name}}`
     pub fn variables(mut self, variables: Variables) -> Self {
         self.variables = variables;
         self

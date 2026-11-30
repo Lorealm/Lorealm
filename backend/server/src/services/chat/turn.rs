@@ -156,12 +156,15 @@ impl ChatService {
                 (false, Some(id)) => Relationship::Sibling(service.owned_message(id, convo.id).await?),
                 (false, None) => Relationship::Child(leaf),
             };
+
             let stem = service.path_to(convo.id, &place).await?;
             let before = match &place {
                 Relationship::Continuation(_) => &stem[..stem.len() - 1],
                 _ => &stem[..],
             };
+
             let world = service.state.reconstruct(&message_ids(before)).await?;
+            let cast = weaver::live_cast(&cast, &world.persistent);
             let plugins = service.plugins.vocabulary_with(convo.user_id, &cast.modules).await;
 
             let (acting_agent, view) = {
@@ -179,11 +182,13 @@ impl ChatService {
             // A player being up, or nobody, leaves nothing to run.
             if let Some(agent) = acting_agent.filter(|a| a.kind != AgentKind::Player) {
                 service.announce_turn_start(&convo, &agent);
+
                 yield ChatStreamEvent::TurnStarted {
                     handle: agent.handle.clone(),
                     name: agent.name.clone(),
                     observers: observers(&cast, &world.persistent, &agent.handle),
                 };
+
                 let before_turn = world.persistent.clone();
 
                 let is_llm = agent.kind == AgentKind::Llm;
@@ -197,6 +202,7 @@ impl ChatService {
                         .unwrap_or_default(),
                     _ => Vec::new(),
                 };
+
                 let production = if is_llm {
                     let mut open = service
                         .open_model_turn(&convo, &cast, &agent, &place, &stem, view, cancel.clone())
@@ -210,6 +216,7 @@ impl ChatService {
                             _ = cancel.cancelled() => None,
                             next = open.stream.next() => next,
                         };
+
                         let Some(event) = next else { break };
                         // `?` aborts the stream
                         match event? {
@@ -239,6 +246,7 @@ impl ChatService {
                             InferEvent::Effect(effect) => yield ChatStreamEvent::Effect { effect },
                         }
                     }
+
                     let tail = open.filter.finalize();
                     if !tail.is_empty() {
                         open.acc.text(&tail);
@@ -266,6 +274,7 @@ impl ChatService {
                         plugins.after_generate(owner, convo_id, msg_id, msg_content).await;
                     });
                 }
+
                 yield ChatStreamEvent::Message { message };
 
                 for content in notes {
@@ -294,9 +303,11 @@ impl ChatService {
             .get_conversation(convo_id)
             .await?
             .ok_or(ChatError::NotFound(TargetType::Conversation, convo_id))?;
+
         let path = self
             .path_to(convo_id, &Relationship::Child(convo.active_leaf_id))
             .await?;
+
         let world = self.state.reconstruct(&message_ids(&path)).await?;
         let plugins = self
             .plugins
@@ -325,6 +336,7 @@ impl ChatService {
             Relationship::Sibling(message) => message.parent,
             Relationship::Continuation(message) => Some(message.id),
         };
+
         Ok(match end {
             Some(id) => self.conversations.path_to(convo_id, id).await?,
             None => Vec::new(),
@@ -351,10 +363,13 @@ impl ChatService {
         self.check_images(&images).await?;
         let path = self.path_to(convo.id, &place).await?;
         let world = self.state.reconstruct(&message_ids(&path)).await?;
+        let cast = &weaver::live_cast(cast, &world.persistent);
+
         let plugins = self
             .plugins
             .vocabulary_with(convo.user_id, &cast.modules)
             .await;
+
         let stage = Stage::new(cast, &path, &world.persistent).with_plugins(plugins.clone());
         let agent = stage.player()?.clone();
 
@@ -369,10 +384,12 @@ impl ChatService {
         self.announce_turn_start(convo, &agent);
 
         let config = ResolvedRealmConfig::from_config(&cast.config);
+
         let mut working = world.persistent.clone();
         let mut events = Vec::new();
         let mut notes = Vec::new();
         let mut done = Vec::new();
+
         for action in actions {
             match action {
                 PlayerAction::Tool { tool_id, args } => {
@@ -530,7 +547,11 @@ impl ChatService {
 
         // The agent reads the world through its grants.
         let scoped = |state: ReconstructedState| {
-            let mut persistent = weaver::slice(&state.persistent, &weaver::read_scopes_of(agent));
+            let player = weaver::first_player(cast);
+
+            let mut persistent =
+                weaver::slice(&state.persistent, &weaver::read_scopes_of(agent, player));
+
             weaver::inject_self_alias(agent, &mut persistent);
             ReconstructedState {
                 persistent,

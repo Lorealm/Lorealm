@@ -5,7 +5,7 @@ use std::{
 
 use async_trait::async_trait;
 use lorealm_storage::models::{Character, ExampleDialogue};
-use weaver_lang::CompiledTemplate;
+use weaver_lang::{CompiledTemplate, Value as WeaverValue};
 
 use crate::{
     errors::ContextError,
@@ -137,22 +137,15 @@ impl ContextSource for CharacterResolver {
         };
 
         let blocks = match node_id {
-            "definition" => text_block(
-                PromptRole::System,
-                &character.definition.description,
-                ContentRef::Character(CharacterPart::Definition),
-            ),
-            "personality" => text_block(
-                PromptRole::System,
-                &character.definition.personality,
-                ContentRef::Character(CharacterPart::Personality),
-            ),
-            "scenario" => text_block(
-                PromptRole::System,
-                &character.definition.scenario,
-                ContentRef::Character(CharacterPart::Scenario),
-            ),
+            "definition" => field(ctx, "description", CharacterPart::Definition),
+            "personality" => field(ctx, "personality", CharacterPart::Personality),
+            "scenario" => field(ctx, "scenario", CharacterPart::Scenario),
 
+            "first_message" if ctx.variables.is_overridden("char", "first_message") => text_block(
+                PromptRole::Assistant,
+                &overridden(ctx, "first_message"),
+                ContentRef::Verbatim,
+            ),
             "first_message" => {
                 match character
                     .definition
@@ -176,7 +169,12 @@ impl ContextSource for CharacterResolver {
                     .get("max_examples")
                     .and_then(|v| v.as_u64())
                     .map(|n| n as usize);
-                resolve_examples(character, max)
+                match ctx.variables.get("char", "example_messages") {
+                    Some(value) if ctx.variables.is_overridden("char", "example_messages") => {
+                        overridden_examples(value, max)
+                    }
+                    _ => resolve_examples(character, max),
+                }
             }
 
             "injection" => {
@@ -185,8 +183,12 @@ impl ContextSource for CharacterResolver {
                     .get("mode")
                     .and_then(|v| v.as_str())
                     .unwrap_or("replace");
+                let injection = match ctx.variables.get("char", "injection") {
+                    Some(value) => value.to_output_string(),
+                    None => character.definition.template_injection.clone(),
+                };
                 let content = inject(
-                    &character.definition.template_injection,
+                    &injection,
                     base,
                     mode,
                     &ctx.state.persistent,
@@ -212,6 +214,40 @@ impl ContextSource for CharacterResolver {
     }
 }
 
+fn field(ctx: &ResolveContext<'_>, key: &str, part: CharacterPart) -> Vec<ResolvedBlock> {
+    let Some(value) = ctx.variables.get("char", key) else {
+        return Vec::new();
+    };
+
+    let content_ref = match ctx.variables.is_overridden("char", key) {
+        true => ContentRef::Verbatim,
+        false => ContentRef::Character(part),
+    };
+
+    text_block(PromptRole::System, &value.to_output_string(), content_ref)
+}
+
+fn overridden(ctx: &ResolveContext<'_>, key: &str) -> String {
+    ctx.variables
+        .get("char", key)
+        .map(|v| v.to_output_string())
+        .unwrap_or_default()
+}
+
+fn overridden_examples(value: &WeaverValue, max: Option<usize>) -> Vec<ResolvedBlock> {
+    let items = match value {
+        WeaverValue::Array(items) => items.iter().map(|v| v.to_output_string()).collect(),
+        other => vec![other.to_output_string()],
+    };
+
+    items
+        .into_iter()
+        .filter(|e: &String| !e.is_empty())
+        .take(max.unwrap_or(usize::MAX))
+        .map(|e| ResolvedBlock::atomic(PromptRole::System, e, ContentRef::Verbatim))
+        .collect()
+}
+
 const TEMPLATE_MACRO: &str = "{{template}}";
 /// Stands in for `{{template}}` while the injection is evaluated
 const TEMPLATE_MARK: &str = "\u{E002}";
@@ -228,17 +264,19 @@ fn inject(
     if injection.trim().is_empty() {
         return base.to_string();
     }
+
     let source = match mode {
         "ignore" => return base.to_string(),
         "prepend" => format!("{injection}\n\n{TEMPLATE_MACRO}"),
         "append" => format!("{TEMPLATE_MACRO}\n\n{injection}"),
         _ => injection.to_string(),
     };
+
     let source = source.replace(TEMPLATE_MACRO, TEMPLATE_MARK);
 
     // Seed host variables (`{{char:name}}`, ...) the way lorebooks see them.
     let mut pool = pool.clone();
-    for (scope, values) in vars.iter() {
+    for (scope, values) in &vars.effective() {
         let ns = pool.entry(scope.to_string()).or_default();
         for (name, value) in values {
             if let Ok(json) = weaver_to_json(value) {
@@ -258,6 +296,7 @@ fn inject(
                 .evaluate_inline(body)
                 .map_err(|e| e.to_string())
         });
+
     match rendered {
         Ok(outcome) => outcome.to_output_string().replace(TEMPLATE_MARK, base),
         Err(e) => {
@@ -271,9 +310,11 @@ fn resolve_examples(character: &Character, max: Option<usize>) -> Vec<ResolvedBl
     let mut examples: Vec<&ExampleDialogue> =
         character.definition.example_messages.iter().collect();
     examples.sort_by_key(|e| e.order);
+
     if let Some(n) = max {
         examples.truncate(n);
     }
+
     examples
         .into_iter()
         .filter(|e| !e.content.is_empty())

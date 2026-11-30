@@ -13,7 +13,7 @@ use crate::{
     services::{
         module::ModuleExports,
         state::{delete_var, write_var},
-        variables::Variables,
+        variables::{Homes, Variables},
     },
     util::weaver::{json_to_weaver, weaver_to_json},
 };
@@ -48,6 +48,11 @@ impl RealmVariables {
 
     pub(crate) fn get(&self, scope: &str, name: &str) -> Option<&serde_json::Value> {
         lookup(self.0.get(scope)?, name)
+    }
+
+    /// The handle of the first player in the cast.
+    pub(crate) fn first_player(&self) -> Option<&str> {
+        self.get("cast", "player.handles")?.get(0)?.as_str()
     }
 }
 
@@ -111,7 +116,7 @@ impl ToolContext {
         self
     }
 
-    /// Host values such as `{{char:name}}`, read before anything else.
+    /// Host values such as `{{char:name}}`.
     pub fn with_variables(mut self, variables: Variables) -> Self {
         self.variables = variables;
         self
@@ -137,23 +142,34 @@ impl ToolContext {
     pub fn delete_variable(&mut self, scope: &str, name: &str) -> Result<(), EvalError> {
         let (scope, name) = match scope {
             "self" => match self.own_var(name) {
-                Some(var) => (AGENTS_SCOPE, var),
+                Some(var) => (AGENTS_SCOPE.to_string(), var),
                 None => {
                     return Err(EvalError::host_error(
                         "'self:' has no bound agent identity here",
                     ));
                 }
             },
-            other => (other, name.to_string()),
+            
+            // Deleting an override brings the default back.
+            other => self
+                .homes()
+                .locate(other, name)
+                .unwrap_or_else(|| (other.to_string(), name.to_string())),
         };
+        
+        let scope = scope.as_str();
+        
         match scope {
             "local" => {
                 self.local.remove(&name);
                 Ok(())
             }
-            "user" | "char" | "actor" => Err(EvalError::host_error(format!(
+            "actor" => Err(EvalError::host_error(format!(
                 "namespace '{scope}' is a reserved namespace"
             ))),
+            _ if self.variables.has_scope(scope) && self.homes().of(scope).is_none() => {
+                Err(variables_are_read_only(scope))
+            }
             _ if REALM_SCOPES.contains(&scope) => Err(EvalError::host_error(format!(
                 "namespace '{scope}' is the realm's own, and is read-only"
             ))),
@@ -170,6 +186,27 @@ impl ToolContext {
                 }
                 Ok(())
             }
+        }
+    }
+
+    fn homes(&self) -> Homes {
+        let actor = self
+            .actor
+            .as_ref()
+            .map(|a| (a.handle.as_str(), a.kind == "player"));
+        let player = self.realm.as_ref().and_then(|r| r.first_player());
+        Homes::new(actor, player)
+    }
+
+    fn homed_var(
+        &self,
+        scope: &str,
+        name: &str,
+        (ns, path): (String, String),
+    ) -> Result<Option<WeaverValue>, EvalError> {
+        match self.state_var(&ns, &path)? {
+            Some(WeaverValue::None) | None => Ok(self.variables.baseline(scope, name).cloned()),
+            some => Ok(some),
         }
     }
 
@@ -219,6 +256,10 @@ impl ToolContext {
     }
 }
 
+fn variables_are_read_only(scope: &str) -> EvalError {
+    EvalError::host_error(format!("namespace '{scope}' is read-only"))
+}
+
 fn module_is_read_only(scope: &str) -> EvalError {
     EvalError::host_error(format!(
         "namespace '{scope}' is a module's, and is read-only"
@@ -227,11 +268,15 @@ fn module_is_read_only(scope: &str) -> EvalError {
 
 impl EvalContext for ToolContext {
     fn resolve_variable(&self, scope: &str, name: &str) -> Result<Option<WeaverValue>, EvalError> {
+        if let Some(home) = self.homes().locate(scope, name) {
+            return self.homed_var(scope, name, home);
+        }
+        
         if let Some(value) = self.variables.get(scope, name) {
             return Ok(Some(value.clone()));
         }
+        
         match scope {
-            // `props:` is the widget-render spelling of the same bound map.
             "cmd" | "props" => Ok(self.cmd.get(name).cloned()),
             "local" => Ok(self.local.get(name).cloned()),
             "self" => self.own_state_var(name),
@@ -256,26 +301,39 @@ impl EvalContext for ToolContext {
         name: &str,
         value: WeaverValue,
     ) -> Result<(), EvalError> {
-        // `self:` writes map back onto the agent's own subtree.
         let (scope, name) = match scope {
             "self" => match self.own_var(name) {
-                Some(var) => (AGENTS_SCOPE, var),
+                Some(var) => (AGENTS_SCOPE.to_string(), var),
                 None => {
                     return Err(EvalError::host_error(
                         "'self:' has no bound agent identity here",
                     ));
                 }
             },
-            other => (other, name.to_string()),
+            other => match self.homes().locate(other, name) {
+                Some(_) if matches!(value, WeaverValue::None) => {
+                    return Err(EvalError::host_error(format!(
+                        "'{other}:{name}' cannot be set to null; delete it to bring back its default"
+                    )));
+                }
+                Some(home) => home,
+                None => (other.to_string(), name.to_string()),
+            },
         };
+        
+        let scope = scope.as_str();
+        
         match scope {
             "local" => {
                 self.local.insert(name, value);
                 Ok(())
             }
-            "user" | "char" | "actor" => Err(EvalError::host_error(format!(
+            "actor" => Err(EvalError::host_error(format!(
                 "namespace '{scope}' is a reserved namespace"
             ))),
+            _ if self.variables.has_scope(scope) && self.homes().of(scope).is_none() => {
+                Err(variables_are_read_only(scope))
+            }
             _ if REALM_SCOPES.contains(&scope) => Err(EvalError::host_error(format!(
                 "namespace '{scope}' is the realm's own, and is read-only"
             ))),
@@ -301,6 +359,7 @@ impl EvalContext for ToolContext {
             "triggers are currently not supported in tool bodies",
         ))
     }
+    
     fn resolve_document(&mut self, _: &str, _: &Registry) -> Result<String, EvalError> {
         // TODO: Eventually we want to tie this into lorebooks
         Err(EvalError::host_error(
@@ -309,8 +368,7 @@ impl EvalContext for ToolContext {
     }
 }
 
-/// `$[del_var("scope:name")]`: remove a variable, or one key inside it when
-/// the name carries a dotted path.
+/// `$[del_var("scope:name")]`: remove a variable
 pub struct DelVarCommand;
 
 impl WeaverCommand for DelVarCommand {
@@ -374,8 +432,108 @@ mod tests {
             c.set_variable("nation", "a.gold", WeaverValue::None)
                 .is_ok()
         );
-        assert!(c.set_variable("user", "name", WeaverValue::None).is_err());
+        assert!(c.set_variable("actor", "name", WeaverValue::None).is_err());
+        assert!(c.set_variable("cast", "count", WeaverValue::None).is_err());
+    }
+
+    fn baseline() -> Variables {
+        Variables::from_map(HashMap::from([
+            (
+                "char".to_string(),
+                HashMap::from([("name".to_string(), WeaverValue::String("Aria".into()))]),
+            ),
+            (
+                "realm".to_string(),
+                HashMap::from([("agents".to_string(), WeaverValue::Array(vec![]))]),
+            ),
+        ]))
+    }
+
+    #[test]
+    fn char_overrides_live_in_the_actors_subtree() {
+        let mut c = actor_ctx().with_variables(baseline());
+        let name = |c: &ToolContext| c.resolve_variable("char", "name").unwrap();
+        assert_eq!(name(&c), Some(WeaverValue::String("Aria".into())));
+
+        c.set_variable("char", "name", WeaverValue::String("Bob".into()))
+            .unwrap();
+        assert_eq!(name(&c), Some(WeaverValue::String("Bob".into())));
+        assert_eq!(
+            c.state.lock().unwrap()["agents"]["h"]["name"],
+            serde_json::json!("Bob")
+        );
+        assert_eq!(
+            c.resolve_variable("self", "name").unwrap(),
+            Some(WeaverValue::String("Bob".into()))
+        );
+
+        c.delete_variable("char", "name").unwrap();
+        assert_eq!(name(&c), Some(WeaverValue::String("Aria".into())));
+    }
+
+    #[test]
+    fn char_takes_new_keys_but_never_null() {
+        let mut c = actor_ctx().with_variables(baseline());
+        c.set_variable("char", "mood", WeaverValue::Number(3.0))
+            .unwrap();
+        assert_eq!(
+            c.resolve_variable("char", "mood").unwrap(),
+            Some(WeaverValue::Number(3.0))
+        );
         assert!(c.set_variable("char", "name", WeaverValue::None).is_err());
+        assert!(c.set_variable("user", "name", WeaverValue::None).is_err());
+    }
+
+    #[test]
+    fn user_overrides_live_with_the_first_player() {
+        let view = RealmVariables::new(ToolStatePool::from([(
+            "cast".to_string(),
+            HashMap::from([(
+                "player".to_string(),
+                serde_json::json!({ "handles": ["me"] }),
+            )]),
+        )]));
+        let mut c = actor_ctx().with_realm(Some(view));
+        c.set_variable("user", "name", WeaverValue::String("Kit".into()))
+            .unwrap();
+        assert_eq!(
+            c.state.lock().unwrap()["agents"]["me"]["name"],
+            serde_json::json!("Kit")
+        );
+    }
+
+    #[test]
+    fn without_an_actor_overrides_keep_their_own_namespace() {
+        let mut c = ctx().with_variables(baseline());
+        c.set_variable("char", "name", WeaverValue::String("Bob".into()))
+            .unwrap();
+        assert_eq!(
+            c.state.lock().unwrap()["char"]["name"],
+            serde_json::json!("Bob")
+        );
+        assert_eq!(
+            c.resolve_variable("char", "name").unwrap(),
+            Some(WeaverValue::String("Bob".into()))
+        );
+    }
+
+    #[test]
+    fn other_provided_scopes_stay_read_only() {
+        let mut c = ctx().with_variables(baseline());
+        assert!(
+            c.set_variable("realm", "agents", WeaverValue::Array(vec![]))
+                .is_err()
+        );
+        assert!(c.delete_variable("realm", "agents").is_err());
+    }
+
+    #[test]
+    fn a_read_only_evaluation_cannot_override() {
+        let mut c = actor_ctx().with_variables(baseline()).read_only();
+        assert!(
+            c.set_variable("char", "name", WeaverValue::String("Bob".into()))
+                .is_err()
+        );
     }
 
     #[test]
@@ -540,8 +698,7 @@ mod tests {
     #[test]
     fn deletes_refuse_where_writes_do() {
         let mut c = nation_ctx();
-        assert!(c.delete_variable("user", "name").is_err());
-        assert!(c.delete_variable("char", "name").is_err());
+        assert!(c.delete_variable("actor", "name").is_err());
         assert!(c.delete_variable("cast", "count").is_err());
         assert!(c.delete_variable("self", "gold").is_err()); // no actor bound
     }
