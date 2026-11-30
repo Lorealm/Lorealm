@@ -8,6 +8,7 @@ use crate::support::*;
 
 conformance!(
     plugins_keep_their_load_order,
+    plugin_order_includes_disabled_plugins,
     plugin_data_settings_and_versions,
     plugin_logs_keep_the_newest_entries,
 );
@@ -51,6 +52,36 @@ async fn plugins_keep_their_load_order(s: &dyn Storage) {
     assert_eq!(handles(s, owner).await, ["mid", "alpha"]);
     s.enable_user_plugin(owner, "zeta", "1.0.0").await.unwrap();
     assert_eq!(handles(s, owner).await, ["mid", "alpha", "zeta"]);
+}
+
+async fn plugin_order_includes_disabled_plugins(s: &dyn Storage) {
+    let owner = user(s, 100).await;
+    let other = user(s, 101).await;
+    assert!(s.list_plugin_order(owner).await.unwrap().is_empty());
+
+    let order: Vec<String> = ["b", "a", "c"].map(String::from).into();
+    s.set_plugin_order(owner, &order).await.unwrap();
+    assert_eq!(s.list_plugin_order(owner).await.unwrap(), order);
+    assert!(s.list_plugin_order(other).await.unwrap().is_empty());
+
+    // Saving replaces the previous order rather than merging into it.
+    let order: Vec<String> = ["c", "b"].map(String::from).into();
+    s.set_plugin_order(owner, &order).await.unwrap();
+    assert_eq!(s.list_plugin_order(owner).await.unwrap(), order);
+
+    // Independent of which plugins are enabled.
+    s.enable_user_plugin(owner, "b", "1.0.0").await.unwrap();
+    s.disable_user_plugin(owner, "b").await.unwrap();
+    assert_eq!(s.list_plugin_order(owner).await.unwrap(), order);
+
+    // The load order accepts handles that aren't enabled.
+    s.enable_user_plugin(owner, "b", "1.0.0").await.unwrap();
+    s.enable_user_plugin(owner, "c", "1.0.0").await.unwrap();
+    s.set_user_plugin_order(owner, &order).await.unwrap();
+    assert_eq!(handles(s, owner).await, ["c", "b"]);
+    let wider: Vec<String> = ["a", "b", "x", "c"].map(String::from).into();
+    s.set_user_plugin_order(owner, &wider).await.unwrap();
+    assert_eq!(handles(s, owner).await, ["b", "c"]);
 }
 
 async fn plugin_data_settings_and_versions(s: &dyn Storage) {

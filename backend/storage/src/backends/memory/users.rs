@@ -215,6 +215,7 @@ impl MemoryStorage {
         self.enabled_lorebooks.write().await.remove(&id);
         self.user_state.write().await.remove(&id);
         self.user_plugins.write().await.remove(&id);
+        self.plugin_order.write().await.remove(&id);
         self.plugin_data.write().await.retain(|k, _| k.0 != id);
         self.plugin_settings.write().await.retain(|k, _| k.0 != id);
         self.plugin_data_versions

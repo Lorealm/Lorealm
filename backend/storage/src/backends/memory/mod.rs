@@ -55,6 +55,7 @@ pub struct MemoryStorage {
     pub(crate) user_tools: RwLock<HashMap<Snowflake, UserTool>>,
     pub(crate) user_widgets: RwLock<HashMap<Snowflake, UserWidget>>,
     pub(crate) user_plugins: RwLock<HashMap<Snowflake, Vec<UserPlugin>>>,
+    pub(crate) plugin_order: RwLock<HashMap<Snowflake, Vec<String>>>,
     pub(crate) plugin_data: RwLock<HashMap<(Snowflake, String, String), Vec<u8>>>,
     pub(crate) plugin_settings: RwLock<HashMap<(Snowflake, String), serde_json::Value>>,
     pub(crate) plugin_data_versions: RwLock<HashMap<(Snowflake, String), String>>,

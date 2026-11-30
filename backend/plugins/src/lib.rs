@@ -18,6 +18,6 @@ pub use lorealm_plugin_manifest::{
     Build, Compatibility, Definitions, Frontend, FrontendSlot, MANIFEST_FILE, Manifest,
     ManifestError, Network, PluginInfo, Provides, SlotMode, Structure,
 };
-pub use resolve::{Resolution, resolve};
+pub use resolve::{Resolution, load_after, resolve};
 pub use semver::Version;
 pub use stage::{StageError, stage};

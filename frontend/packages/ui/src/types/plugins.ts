@@ -78,6 +78,8 @@ export interface InstalledPlugin {
 	dev: boolean;
 	/** Why the server can't load it. */
 	problem: PluginProblem | null;
+	/** The plugins it loads after. */
+	load_after: string[];
 }
 
 export type PluginProblem = { kind: 'api'; api: string } | { kind: 'broken' };

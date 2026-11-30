@@ -374,37 +374,89 @@ async fn a_conflict_that_got_past_enabling_is_skipped_and_logged() {
     );
 }
 
+fn handles(order: &[&str]) -> Vec<String> {
+    order.iter().map(|&h| h.to_owned()).collect()
+}
+
+/// All five installed fixtures.
+const INSTALLED: [&str; 5] = [
+    "unpermitted",
+    "no_data",
+    "hello_rival",
+    "hello_addon",
+    "hello",
+];
+
+async fn listed(h: &Harness) -> Vec<String> {
+    let plugins = h.plugins.list(h.user, false).await.unwrap();
+    plugins.into_iter().map(|p| p.info.handle).collect()
+}
+
+async fn load_order(h: &Harness) -> Vec<String> {
+    let plugins = h.store.list_user_plugins(h.user).await.unwrap();
+    plugins.into_iter().map(|p| p.handle).collect()
+}
+
 #[tokio::test]
-async fn load_order_must_list_exactly_the_enabled_plugins() {
+async fn load_order_must_list_exactly_the_installed_plugins() {
     let h = harness().await;
     h.plugins.enable(h.user, "hello").await.unwrap();
-    h.plugins.enable(h.user, "unpermitted").await.unwrap();
 
     for order in [
-        vec!["hello"],
-        vec!["hello", "unpermitted", "no_data"],
-        vec!["hello", "hello"],
+        &INSTALLED[..4],
+        &["hello"][..],
+        &[INSTALLED.as_slice(), &["missing"]].concat(),
+        &[INSTALLED.as_slice(), &["hello"]].concat(),
     ] {
-        let order = order.into_iter().map(String::from).collect();
-        let result = h.plugins.set_order(h.user, order).await;
+        let result = h.plugins.set_order(h.user, handles(order)).await;
         assert!(
             matches!(result, Err(PluginError::InvalidOrder)),
-            "{result:?}"
+            "{order:?}: {result:?}"
         );
     }
 
-    let order = vec!["unpermitted".to_owned(), "hello".to_owned()];
-    h.plugins.set_order(h.user, order.clone()).await.unwrap();
-
-    let stored: Vec<String> = h
-        .store
-        .list_user_plugins(h.user)
+    h.plugins
+        .set_order(h.user, handles(&INSTALLED))
         .await
-        .unwrap()
-        .into_iter()
-        .map(|p| p.handle)
-        .collect();
-    assert_eq!(stored, order);
+        .unwrap();
+
+    assert_eq!(listed(&h).await, INSTALLED);
+}
+
+#[tokio::test]
+async fn an_enabled_plugin_loads_where_it_was_placed() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins
+        .set_order(h.user, handles(&INSTALLED))
+        .await
+        .unwrap();
+
+    h.plugins.enable(h.user, "unpermitted").await.unwrap();
+
+    assert_eq!(load_order(&h).await, ["unpermitted", "hello"]);
+}
+
+#[tokio::test]
+async fn an_order_against_the_manifests_is_kept_and_reported() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    // `hello_addon` requires `hello`, so it can't load first.
+    h.plugins
+        .set_order(h.user, handles(&INSTALLED))
+        .await
+        .unwrap();
+
+    let plugins = h.plugins.list(h.user, false).await.unwrap();
+    let addon = plugins
+        .iter()
+        .find(|p| p.info.handle == "hello_addon")
+        .unwrap();
+    assert_eq!(listed(&h).await, INSTALLED);
+    assert_eq!(addon.load_after, ["hello"]);
+    assert_eq!(load_order(&h).await, ["hello_addon", "hello"]);
 }
 
 async fn with_hello() -> (Harness, UserVocabulary) {

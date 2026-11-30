@@ -15,7 +15,7 @@ use lorealm_plugins::{
     ChatMessage, Finalizing, FrontendSlot, Generated, HostServices, HttpRequest, HttpResponse,
     Level, LoadedPlugin, LogEntry, LogSource, Manifest, Message, MessageRange, Persona, PluginHost,
     PluginInfo, PluginPackage, PromptAssembly, Role, ToolInvocation, ToolOutput, TurnEnded,
-    TurnStarted, UserInput, Verdict, Version, resolve,
+    TurnStarted, UserInput, Verdict, Version, load_after, resolve,
 };
 use lorealm_storage::{
     BlobStore, Storage, StorageError,
@@ -82,6 +82,8 @@ pub struct InstalledPlugin {
     pub dev: bool,
     /// Why this server can't load it, if it can't.
     pub problem: Option<LoadProblem>,
+    /// The installed plugins it loads after, whatever the user's order.
+    pub load_after: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -339,29 +341,36 @@ impl PluginService {
         let enabled = self.storage.list_user_plugins(user_id).await?;
 
         let mut installed = Vec::new();
-        for handle in self.installed_handles() {
+        let mut manifests = Vec::new();
+
+        for handle in self.preferred_order(user_id, &enabled).await? {
             let Some(version) = self.shown_version(&enabled, &handle) else {
                 continue;
             };
+
             match self.package(&handle, &version).await {
-                Ok(package) => installed.push(InstalledPlugin {
-                    enabled: enabled.iter().any(|p| p.handle == handle),
-                    latest: self.latest(&handle),
-                    info: package.manifest.plugin.clone(),
-                    slots: usable_slots(&package.manifest, allow_unsafe)
-                        .cloned()
-                        .collect(),
-                    api_keys: package.manifest.definitions.api_keys.clone(),
-                    hosts: package.manifest.network.hosts.clone(),
-                    import_hosts: package.manifest.provides.import_hosts.clone(),
-                    dev: self.is_dev(&handle, &version),
-                    has_settings: self
-                        .version_dir(&handle, &version)
-                        .join(&package.manifest.structure.settings)
-                        .is_file(),
-                    problem: None,
-                }),
-                // Still listed, so the user can disable or update it.
+                Ok(package) => {
+                    manifests.push((installed.len(), Arc::clone(&package)));
+                    installed.push(InstalledPlugin {
+                        enabled: enabled.iter().any(|p| p.handle == handle),
+                        latest: self.latest(&handle),
+                        info: package.manifest.plugin.clone(),
+                        slots: usable_slots(&package.manifest, allow_unsafe)
+                            .cloned()
+                            .collect(),
+                        api_keys: package.manifest.definitions.api_keys.clone(),
+                        hosts: package.manifest.network.hosts.clone(),
+                        import_hosts: package.manifest.provides.import_hosts.clone(),
+                        dev: self.is_dev(&handle, &version),
+                        has_settings: self
+                            .version_dir(&handle, &version)
+                            .join(&package.manifest.structure.settings)
+                            .is_file(),
+                        problem: None,
+                        load_after: Vec::new(),
+                    });
+                }
+
                 Err(err) => {
                     tracing::warn!(%handle, error = %err, "failed to load plugin");
                     let enabled = enabled.iter().any(|p| p.handle == handle);
@@ -369,7 +378,46 @@ impl PluginService {
                 }
             }
         }
+
+        let refs: Vec<&Manifest> = manifests.iter().map(|(_, p)| &p.manifest).collect();
+        for ((i, _), before) in manifests.iter().zip(load_after(&refs)) {
+            let mut before: Vec<usize> = before.into_iter().collect();
+            before.sort();
+            installed[*i].load_after = before
+                .into_iter()
+                .map(|j| refs[j].plugin.handle.clone())
+                .collect();
+        }
         Ok(installed)
+    }
+
+    async fn preferred_order(
+        &self,
+        user_id: Snowflake,
+        enabled: &[UserPlugin],
+    ) -> Result<Vec<String>, PluginError> {
+        let installed: Vec<String> = self
+            .installed_handles()
+            .into_iter()
+            .filter(|h| self.shown_version(enabled, h).is_some())
+            .collect();
+
+        let mut order: Vec<String> = self
+            .storage
+            .list_plugin_order(user_id)
+            .await?
+            .into_iter()
+            .filter(|h| installed.contains(h))
+            .collect();
+
+        let unplaced: Vec<String> = installed
+            .into_iter()
+            .filter(|h| !order.contains(h))
+            .collect();
+
+        order.extend(unplaced);
+
+        Ok(order)
     }
 
     /// The listing of a plugin that failed to load
@@ -423,6 +471,7 @@ impl PluginService {
             import_hosts,
             dev,
             problem: Some(problem),
+            load_after: Vec::new(),
         }
     }
 
@@ -455,6 +504,10 @@ impl PluginService {
         self.storage
             .enable_user_plugin(user_id, handle, &version.to_string())
             .await?;
+        // Load it where the user placed it, not last.
+        let enabled = self.storage.list_user_plugins(user_id).await?;
+        let order = self.preferred_order(user_id, &enabled).await?;
+        self.storage.set_user_plugin_order(user_id, &order).await?;
         self.unmount(user_id).await;
         Ok(())
     }
@@ -539,26 +592,23 @@ impl PluginService {
         Ok(())
     }
 
-    /// Sets the user's load order. Manifest constraints still take precedence.
+    /// Sets the order of the user's installed plugins, enabled or not.
+    /// Manifest constraints still take precedence when loading.
     pub async fn set_order(
         &self,
         user_id: Snowflake,
         handles: Vec<String>,
     ) -> Result<(), PluginError> {
-        let mut enabled: Vec<String> = self
-            .storage
-            .list_user_plugins(user_id)
-            .await?
-            .into_iter()
-            .map(|p| p.handle)
-            .collect();
+        let enabled = self.storage.list_user_plugins(user_id).await?;
+        let mut listed = self.preferred_order(user_id, &enabled).await?;
         let mut given = handles.clone();
-        enabled.sort();
+        listed.sort();
         given.sort();
-        if enabled != given {
+        if listed != given {
             return Err(PluginError::InvalidOrder);
         }
 
+        self.storage.set_plugin_order(user_id, &handles).await?;
         self.storage
             .set_user_plugin_order(user_id, &handles)
             .await?;

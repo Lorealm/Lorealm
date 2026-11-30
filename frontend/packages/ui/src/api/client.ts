@@ -480,6 +480,8 @@ export function createApiClient(platform: PlatformAPI) {
 				http.post<InstallReport>(`/api/v1/plugins/marketplace/${handle}/install`, {}),
 			toggle: (handle: string, enabled: boolean) =>
 				http.patch(`/api/v1/plugins/${handle}`, { enabled }),
+			/** Saves the order of every installed plugin. */
+			order: (order: string[]) => http.put('/api/v1/plugins', { order }),
 			/** To the latest installed version when `version` is left out. */
 			update: (handle: string, version?: string) =>
 				http.post(`/api/v1/plugins/${handle}/update`, { version }),

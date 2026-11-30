@@ -30,8 +30,17 @@ pub trait PluginStorage: Send + Sync {
         handle: &str,
         version: &str,
     ) -> Result<bool, StorageError>;
-    /// Sets the user's load order. `handles` must be exactly the enabled plugins.
+    /// Sets the user's load order. `handles` must include every enabled
+    /// plugin; any others are ignored.
     async fn set_user_plugin_order(
+        &self,
+        user_id: Snowflake,
+        handles: &[String],
+    ) -> Result<(), StorageError>;
+    /// The order the user put their plugins in.
+    async fn list_plugin_order(&self, user_id: Snowflake) -> Result<Vec<String>, StorageError>;
+    /// Replaces the order the user put their plugins in.
+    async fn set_plugin_order(
         &self,
         user_id: Snowflake,
         handles: &[String],

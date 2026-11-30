@@ -50,6 +50,18 @@ impl PluginStorage for CachedStorage {
         self.backend.set_user_plugin_order(user_id, handles).await
     }
 
+    async fn list_plugin_order(&self, user_id: Snowflake) -> Result<Vec<String>, StorageError> {
+        self.backend.list_plugin_order(user_id).await
+    }
+
+    async fn set_plugin_order(
+        &self,
+        user_id: Snowflake,
+        handles: &[String],
+    ) -> Result<(), StorageError> {
+        self.backend.set_plugin_order(user_id, handles).await
+    }
+
     async fn disable_user_plugin(
         &self,
         user_id: Snowflake,

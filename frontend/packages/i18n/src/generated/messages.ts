@@ -1439,6 +1439,12 @@ export type Messages = {
 		enabled: string;
 		/** Enable */
 		enable: string;
+		/** Drag to reorder, or Alt+Arrow */
+		reorder: string;
+		/** Reorder {name} */
+		reorderNamed: (args: { name: string }) => string;
+		/** Loads after {name} */
+		loadsAfter: (args: { name: string }) => string;
 		/** {name} settings */
 		settingsNamed: (args: { name: string }) => string;
 		/** Settings */
