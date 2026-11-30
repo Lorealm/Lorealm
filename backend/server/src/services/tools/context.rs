@@ -149,16 +149,16 @@ impl ToolContext {
                     ));
                 }
             },
-            
+
             // Deleting an override brings the default back.
             other => self
                 .homes()
                 .locate(other, name)
                 .unwrap_or_else(|| (other.to_string(), name.to_string())),
         };
-        
+
         let scope = scope.as_str();
-        
+
         match scope {
             "local" => {
                 self.local.remove(&name);
@@ -190,6 +190,9 @@ impl ToolContext {
     }
 
     fn homes(&self) -> Homes {
+        if let Some(homes) = self.variables.homes() {
+            return homes.clone();
+        }
         let actor = self
             .actor
             .as_ref()
@@ -271,11 +274,11 @@ impl EvalContext for ToolContext {
         if let Some(home) = self.homes().locate(scope, name) {
             return self.homed_var(scope, name, home);
         }
-        
+
         if let Some(value) = self.variables.get(scope, name) {
             return Ok(Some(value.clone()));
         }
-        
+
         match scope {
             "cmd" | "props" => Ok(self.cmd.get(name).cloned()),
             "local" => Ok(self.local.get(name).cloned()),
@@ -320,9 +323,9 @@ impl EvalContext for ToolContext {
                 None => (other.to_string(), name.to_string()),
             },
         };
-        
+
         let scope = scope.as_str();
-        
+
         match scope {
             "local" => {
                 self.local.insert(name, value);
@@ -359,7 +362,7 @@ impl EvalContext for ToolContext {
             "triggers are currently not supported in tool bodies",
         ))
     }
-    
+
     fn resolve_document(&mut self, _: &str, _: &Registry) -> Result<String, EvalError> {
         // TODO: Eventually we want to tie this into lorebooks
         Err(EvalError::host_error(

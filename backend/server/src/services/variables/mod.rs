@@ -96,7 +96,7 @@ impl Homes {
                     delta.writes.entry(ns).or_default().insert(name, value);
                 }
             }
-            
+
             if let Some(deletes) = delta.deletes.remove(scope) {
                 for name in deletes {
                     let (ns, name) = self.locate(scope, &name).expect("a homed scope");
@@ -112,21 +112,23 @@ impl Homes {
 pub struct Variables {
     baseline: HashMap<String, HashMap<String, Value>>,
     overrides: HashMap<String, HashMap<String, Value>>,
-    homes: Homes,
+    /// Where `char:`/`user:` overrides live. `None` lets a host work it out
+    /// from its own actor.
+    homes: Option<Homes>,
 }
 
 /// Follow a dotted `name` into an object value.
 fn dig<'a>(map: &'a HashMap<String, Value>, name: &str) -> Option<&'a Value> {
     let mut segments = name.split('.');
     let mut cur = map.get(segments.next()?)?;
-    
+
     for segment in segments {
         cur = match cur {
             Value::Object(fields) => fields.get(segment)?,
             _ => return None,
         };
     }
-    
+
     Some(cur)
 }
 
@@ -139,8 +141,18 @@ impl Variables {
         }
     }
 
+    pub fn with_homes(mut self, homes: Homes) -> Self {
+        self.homes = Some(homes);
+        self
+    }
+
+    pub fn housed(self, homes: Homes, pool: &StatePool) -> Self {
+        self.with_homes(homes).overridden_by(pool)
+    }
+
     /// Read the overrides `pool` holds for every homed scope.
-    pub fn housed(mut self, homes: Homes, pool: &StatePool) -> Self {
+    pub fn overridden_by(mut self, pool: &StatePool) -> Self {
+        let homes = self.homes.clone().unwrap_or_default();
         self.overrides = ["char", "user"]
             .into_iter()
             .map(|scope| {
@@ -153,13 +165,11 @@ impl Variables {
             })
             .filter(|(_, values)| !values.is_empty())
             .collect();
-
-        self.homes = homes;
         self
     }
 
-    pub fn homes(&self) -> &Homes {
-        &self.homes
+    pub fn homes(&self) -> Option<&Homes> {
+        self.homes.as_ref()
     }
 
     // Get the effective variable

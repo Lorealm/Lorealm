@@ -4456,6 +4456,10 @@ export type Messages = {
 			parameter: string;
 			/** loop binding */
 			loopBinding: string;
+			/** input */
+			input: string;
+			/** property */
+			property: string;
 		};
 		/** A state namespace this document uses. */
 		namespaceDoc: string;
@@ -4479,5 +4483,11 @@ export type Messages = {
 		eachElement: (args: { iterable: string }) => string;
 		/** {message}  Hint: {hint} */
 		hint: (args: { message: string; hint: string }) => string;
+		/** An input of this tool. */
+		toolInput: string;
+		/** An optional input of this tool. Empty when the caller leaves it out. */
+		optionalToolInput: string;
+		/** A property this widget is attached with. */
+		widgetProp: string;
 	};
 };

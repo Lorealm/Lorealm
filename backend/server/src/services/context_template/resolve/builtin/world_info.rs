@@ -236,7 +236,7 @@ impl WorldInfoResolver {
         }
 
         let state = ctx.state;
-        let homes = ctx.variables.homes();
+        let homes = ctx.variables.homes().cloned().unwrap_or_default();
 
         let (homed, fixed): (Vec<_>, Vec<_>) = ctx
             .variables

@@ -243,7 +243,7 @@ pub fn render(
     for m in messages {
         children.entry(m.parent).or_default().push(m);
     }
-   
+
     for list in children.values_mut() {
         list.sort_by_key(|m| m.order);
     }
@@ -444,7 +444,7 @@ mod tests {
             parse_send_date(Some(&upper)),
             Some(date(2025, 11, 2, 21, 5, 0))
         );
-       
+
         assert_eq!(parse_send_date(Some(&json!("yesterday"))), None);
         assert_eq!(
             parse_create_date("2025-11-22@00h34m38s123ms"),

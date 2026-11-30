@@ -92,9 +92,19 @@ impl CommandService {
             reason,
         };
 
+        let variables = self
+            .chat
+            .conversation_variables(user_id, conversation_id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("/{} runs without char:/user: defaults: {e}", command.name);
+                Default::default()
+            });
+
         let host = WeaverHost::builder()
             .profile(WeaverProfile::Command)
             .args(bind_args(&command.name, &command.params, &args)?)
+            .variables(variables)
             .pool(Arc::new(StdMutex::new(baseline.clone())))
             .generation(GenerateBridge {
                 handle: tokio::runtime::Handle::current(),

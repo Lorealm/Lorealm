@@ -17,6 +17,8 @@
 	import { RESOURCE_KINDS, resourceLabel } from '#lib/commands/index.js';
 	import { builtInSlashCommands } from '#lib/commands/index.js';
 	import WeaverEditor from '#lib/weaver/editor/WeaverEditor.svelte';
+	import { variable, type VariableSource } from '#lib/weaver/editor/weaver-variables.js';
+	import type { WeaverProfile } from '#lib/types/weaver.js';
 	import FieldShell from '#lib/components/FieldShell.svelte';
 	import ContextField from '#lib/components/ContextField.svelte';
 	import ListSidebar from '#lib/components/ListSidebar.svelte';
@@ -130,6 +132,32 @@
 		draft?.params.splice(i, 1);
 		requestSave();
 	}
+
+	function typeName(ty: ParamType): string {
+		return typeof ty === 'string' ? ty : `${typeName(ty.array)}[]`;
+	}
+
+	const inputs: VariableSource = {
+		variables: () =>
+			(shown?.params ?? [])
+				.filter((p) => p.name.trim())
+				.map((p) =>
+					variable(
+						'cmd',
+						p.name.trim(),
+						t.weaver.kinds.input,
+						p.description?.trim() || (p.required ? t.weaver.toolInput : t.weaver.optionalToolInput),
+						p.required ? typeName(p.ty) : `${typeName(p.ty)}?`
+					)
+				)
+	};
+
+	/** Where the body runs. A tool that is both is checked against either. */
+	const SURFACE_PROFILE: Record<ToolSurface, WeaverProfile | undefined> = {
+		tool: 'chat_turn',
+		command: 'command',
+		both: undefined
+	};
 
 	const CLIENT_COMMAND_NAMES = new Set(builtInSlashCommands.map((c) => c.name));
 
@@ -457,10 +485,12 @@
 				<FieldShell label={t.studio.tools.body} hint={t.studio.tools.bodyHint}>
 					{#snippet editor(fill: boolean)}
 						<div class="body-editor" class:fill>
-							{#key shown.id}
+							{#key `${shown.id}:${shown.surface}`}
 								<WeaverEditor
 									doc={shown.body}
 									{readOnly}
+									variables={inputs}
+									profile={SURFACE_PROFILE[shown.surface]}
 									onChange={readOnly
 										? undefined
 										: (v) => {

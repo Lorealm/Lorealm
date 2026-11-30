@@ -67,6 +67,85 @@ fn group(prefix: &str, whose: &str) -> Vec<MemberDef> {
 pub fn namespaces() -> Vec<NamespaceDef> {
     vec![
         NamespaceDef {
+            scope: "char".into(),
+            description: "The character being spoken as. Each value starts from the card and \
+                 can be overridden: `set_var` replaces it for this playthrough, `del_var` brings \
+                 the card's value back. Any other key may be added. Mirrors \
+                 `agents:<handle>.*` of the acting agent."
+                .into(),
+            members: vec![
+                member(
+                    "name",
+                    ValueType::String,
+                    "The name the character goes by: the agent's name, else the card's.",
+                ),
+                member("description", ValueType::String, "The card's description."),
+                member("personality", ValueType::String, "The card's personality."),
+                member("scenario", ValueType::String, "The card's scenario."),
+                member(
+                    "system_prompt",
+                    ValueType::String,
+                    "The card's system prompt.",
+                ),
+                member(
+                    "post_history_instructions",
+                    ValueType::String,
+                    "The card's post-history instructions.",
+                ),
+                member(
+                    "first_message",
+                    ValueType::String,
+                    "The card's first greeting.",
+                ),
+                member(
+                    "example_messages",
+                    ValueType::Array,
+                    "The card's example messages, in order.",
+                ),
+                member(
+                    "injection",
+                    ValueType::String,
+                    "The card's template injection.",
+                ),
+            ],
+            profiles: Vec::new(),
+        },
+        NamespaceDef {
+            scope: "user".into(),
+            description: "The persona the user speaks as. Each value starts from the persona \
+                 and can be overridden: `set_var` replaces it for this playthrough, `del_var` \
+                 brings the persona's value back. Mirrors `agents:<handle>.*` of the player."
+                .into(),
+            members: vec![
+                member(
+                    "name",
+                    ValueType::String,
+                    "The persona's display name, else its name.",
+                ),
+                member(
+                    "pseudonym",
+                    ValueType::String,
+                    "The persona's pseudonym. Empty when it has none.",
+                ),
+                member(
+                    "description",
+                    ValueType::String,
+                    "The persona's description. Empty when it has none.",
+                ),
+            ],
+            profiles: Vec::new(),
+        },
+        NamespaceDef {
+            scope: "realm".into(),
+            description: "The realm being played. Read-only.".into(),
+            members: vec![member(
+                "agents",
+                ValueType::Array,
+                "Every cast member's name, in turn order.",
+            )],
+            profiles: Vec::new(),
+        },
+        NamespaceDef {
             scope: "cast".into(),
             description: "The pinned roster, in turn order. Read-only.".into(),
             members: [
@@ -213,11 +292,71 @@ pub fn namespaces() -> Vec<NamespaceDef> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::BTreeSet;
 
-    /// `input:` is bound by the document evaluator, so offering it in a script
-    /// pane would suggest a read that silently returns nothing. Every other
-    /// scope is reachable wherever a pool is.
+    use lorealm_storage::models::{
+        Character, CharacterDefinition, RealmCast, Snowflake, UserPersona,
+    };
+
+    use super::*;
+    use crate::services::variables::{
+        VariableContext, VariableRegistry, builtin::register_builtin_providers,
+    };
+
+    #[test]
+    fn provided_variables_are_all_documented() {
+        let character = Character {
+            id: Snowflake(1),
+            user_id: Snowflake(1),
+            current_version_id: Snowflake(1),
+            metadata: Default::default(),
+            definition: CharacterDefinition::default(),
+            lorebook_ids: Vec::new(),
+            tool_ids: Vec::new(),
+            widget_ids: Vec::new(),
+            extensions: serde_json::Value::Null,
+        };
+        let persona = UserPersona {
+            id: Snowflake(1),
+            user_id: Snowflake(1),
+            name: "Me".into(),
+            display_name: None,
+            pseudonym: None,
+            avatar_uri: None,
+            description: None,
+            updated_at: chrono::Utc::now(),
+        };
+        let cast = RealmCast {
+            version_id: None,
+            agents: Vec::new(),
+            director: None,
+            scenario: None,
+            config: Default::default(),
+            modules: Vec::new(),
+        };
+        let mut registry = VariableRegistry::new();
+        register_builtin_providers(&mut registry);
+        let provided = registry
+            .snapshot(&VariableContext {
+                character: Some(&character),
+                persona: Some(&persona),
+                cast: Some(&cast),
+                agent: None,
+            })
+            .effective();
+
+        let documented = namespaces();
+        for (scope, values) in provided {
+            let ns = documented
+                .iter()
+                .find(|ns| ns.scope == scope)
+                .unwrap_or_else(|| panic!("'{scope}:' is provided but not documented"));
+            let have: BTreeSet<_> = values.keys().map(String::as_str).collect();
+            let said: BTreeSet<_> = ns.members.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(have, said, "'{scope}:' drifted from its documentation");
+        }
+    }
+
     #[test]
     fn only_the_document_scope_is_gated_to_a_host() {
         for ns in namespaces() {

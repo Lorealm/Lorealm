@@ -267,8 +267,15 @@ any other write:
 - `user:` mirrors `agents:<handle>.*` of the player: the acting agent when it
   is a player, otherwise the cast's first player. Every agent may read that
   subtree, whatever its grants.
+- A body that runs for nobody — a director, a slash command — speaks as the
+  cast's first character, so `char:` there is that character.
 - Without an agent behind it, a scope keeps its overrides in a namespace of
   its own name.
+
+The defaults reach every host that runs during a playthrough: context
+assembly, lorebooks, tools the model calls, script agents, a player's
+actions, run conditions, directors, widget renders and slash commands.
+`services/chat/identity.rs` loads them once per turn for the whole cast.
 
 Any key may be written, with any value but null. Deleting a key brings its
 default back; deleting a key that has no default removes it. A read-only

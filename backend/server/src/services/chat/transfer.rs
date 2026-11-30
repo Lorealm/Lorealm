@@ -97,7 +97,7 @@ pub fn tree_order(messages: &[ConversationMessage]) -> Vec<&ConversationMessage>
             stack.extend(kids.iter().rev());
         }
     }
-    
+
     out
 }
 

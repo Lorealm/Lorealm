@@ -1,3 +1,4 @@
+mod identity;
 mod perceive;
 mod service;
 mod sillytavern;

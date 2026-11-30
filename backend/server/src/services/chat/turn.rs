@@ -31,6 +31,7 @@ use crate::{
         schedule::{FilterChain, StageCx},
         state::{CapturedState, ReconstructedState, StatePool, apply_delta},
         tools::{EmittedEvent, EventSink, RealmVariables, ToolPolicy, builtin_tool},
+        variables::Variables,
     },
     util::context_eval::UsageReport,
 };
@@ -166,9 +167,12 @@ impl ChatService {
             let world = service.state.reconstruct(&message_ids(before)).await?;
             let cast = weaver::live_cast(&cast, &world.persistent);
             let plugins = service.plugins.vocabulary_with(convo.user_id, &cast.modules).await;
+            let variables = service.cast_variables(convo.user_id, &cast).await;
 
             let (acting_agent, view) = {
-                let stage = Stage::new(&cast, before, &world.persistent).with_plugins(plugins.clone());
+                let stage = Stage::new(&cast, before, &world.persistent)
+                    .with_plugins(plugins.clone())
+                    .with_variables(variables.clone());
                 let agent = match &place {
                     Relationship::Child(_) => stage.next_up()?,
                     Relationship::Sibling(m) | Relationship::Continuation(m) => match handle_of(m) {
@@ -205,7 +209,16 @@ impl ChatService {
 
                 let production = if is_llm {
                     let mut open = service
-                        .open_model_turn(&convo, &cast, &agent, &place, &stem, view, cancel.clone())
+                        .open_model_turn(
+                            &convo,
+                            &cast,
+                            &agent,
+                            &place,
+                            &stem,
+                            view,
+                            variables.of(Some(&agent)),
+                            cancel.clone(),
+                        )
                         .await?;
 
                     loop {
@@ -262,7 +275,8 @@ impl ChatService {
                     if let Relationship::Continuation(prior) = &place {
                         Err(ChatError::NotContinuable(prior.id))?;
                     }
-                    service.script_turn(agent, place, &view, world, plugins.as_ref()).await?
+                    let variables = variables.of(Some(&agent));
+                    service.script_turn(agent, place, &view, world, plugins.as_ref(), &variables).await?
                 };
 
                 let message = service.commit(&convo, &cast, &before_turn, production).await?;
@@ -314,8 +328,11 @@ impl ChatService {
             .vocabulary_with(convo.user_id, &cast.modules)
             .await;
 
+        let variables = self.cast_variables(convo.user_id, cast).await;
+
         Ok(Stage::new(cast, &path, &world.persistent)
             .with_plugins(plugins)
+            .with_variables(variables)
             .next_up()?
             .map(|a| a.handle.clone()))
     }
@@ -370,8 +387,12 @@ impl ChatService {
             .vocabulary_with(convo.user_id, &cast.modules)
             .await;
 
-        let stage = Stage::new(cast, &path, &world.persistent).with_plugins(plugins.clone());
+        let variables = self.cast_variables(convo.user_id, cast).await;
+        let stage = Stage::new(cast, &path, &world.persistent)
+            .with_plugins(plugins.clone())
+            .with_variables(variables.clone());
         let agent = stage.player()?.clone();
+        let variables = variables.of(Some(&agent));
 
         let content = match content.is_empty() {
             true => content,
@@ -413,6 +434,7 @@ impl ChatService {
                         &working,
                         &stage.view,
                         plugins.as_ref(),
+                        &variables,
                     )
                     .await?;
                     apply_delta(&mut working, &changed);
@@ -438,6 +460,7 @@ impl ChatService {
                         &working,
                         &stage.view,
                         plugins.as_ref(),
+                        &variables,
                     )
                     .await?;
                     apply_delta(&mut working, &changed);
@@ -484,6 +507,7 @@ impl ChatService {
         view: &RealmVariables,
         world: ReconstructedState,
         plugins: Option<&UserVocabulary>,
+        variables: &Variables,
     ) -> Result<TurnMessage, ChatError> {
         let (output, delta, emitted) = weaver::run_scoped(
             agent.script.as_deref().unwrap_or_default(),
@@ -493,6 +517,7 @@ impl ChatService {
             &world.persistent,
             view,
             plugins,
+            variables,
         )
         .await?;
 
@@ -519,6 +544,7 @@ impl ChatService {
         place: &Relationship,
         path: &[ConversationMessage],
         view: RealmVariables,
+        variables: Variables,
         cancel: CancellationToken,
     ) -> Result<ActiveTurn, ChatError> {
         let owner = convo.user_id;
@@ -568,7 +594,8 @@ impl ChatService {
 
         let mut renderer =
             WidgetRenderer::new(&active_widgets.attachments, baseline.persistent.clone())
-                .with_plugins(self.plugins.vocabulary_with(owner, &cast.modules).await);
+                .with_plugins(self.plugins.vocabulary_with(owner, &cast.modules).await)
+                .with_variables(variables.clone());
         let turns = perceive(cast, agent, path, &mut renderer);
 
         let Prepared {
@@ -631,6 +658,7 @@ impl ChatService {
                     conversation: Some(convo.id),
                     cancel: Some(cancel),
                     modules: cast.modules.clone(),
+                    variables,
                 },
             )
             .await?;
@@ -822,22 +850,7 @@ impl ChatService {
         cast: &RealmCast,
         agent: &RealmAgent,
     ) -> Result<(AgentSpec, UserPersona), ChatError> {
-        let pinned = agent.persona_id.or_else(|| {
-            cast.agents
-                .iter()
-                .find(|a| a.kind == AgentKind::Player)
-                .and_then(|player| player.persona_id)
-        });
-        let persona = match (pinned, agent.character_id) {
-            (Some(id), _) => self.personas.get_persona(id, owner).await?,
-            (None, Some(character)) => {
-                let active = self.state.get_active_persona(owner).await?;
-                self.personas
-                    .get_persona_for_character(owner, character, active.id)
-                    .await?
-            }
-            (None, None) => self.state.get_active_persona(owner).await?,
-        };
+        let persona = self.persona_for(owner, cast, Some(agent)).await?;
 
         let spec = AgentSpec {
             owner,

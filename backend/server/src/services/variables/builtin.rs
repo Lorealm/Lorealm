@@ -19,7 +19,7 @@ impl VariableProvider for CharProvider {
         let Some(ch) = ctx.character else {
             return HashMap::new();
         };
-        
+
         let def = &ch.definition;
 
         let name = ctx
@@ -31,7 +31,7 @@ impl VariableProvider for CharProvider {
 
         let mut examples: Vec<_> = def.example_messages.iter().collect();
         examples.sort_by_key(|e| e.order);
-        
+
         let first_message = def
             .greetings
             .iter()

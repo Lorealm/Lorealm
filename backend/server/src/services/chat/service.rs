@@ -78,14 +78,10 @@ pub struct ChatService {
     tools: Arc<UserToolService>,
     tokenizers: Arc<TokenizerService>,
     sources: Arc<SourceRegistry>,
-    variables: Arc<VariableRegistry>,
+    pub(super) variables: Arc<VariableRegistry>,
     pub(super) plugins: Arc<PluginService>,
     pub(super) schedule: Arc<Schedule>,
     cancellations: Arc<DashMap<Snowflake, CancellationToken>>,
-    /// A handle back to itself, for the `$[generate]` a tool body may call.
-    ///
-    /// The generate commands hold an owned `'static` handle, which `&self`
-    /// cannot provide, and a strong reference here would be a cycle.
     me: OnceLock<Weak<ChatService>>,
 }
 
@@ -570,7 +566,7 @@ impl ChatService {
             .iter()
             .find(|a| a.handle == handle)
             .ok_or_else(|| RealmError::NoSuchAgent(handle.to_string()))?;
-       
+
         let path = match at {
             Some(message_id) => self.get_path_to(convo_id, message_id, user_id).await?,
             None => self.storage.get_active_path(convo_id).await?,
@@ -934,7 +930,21 @@ impl ChatService {
             .vocabulary_with(spec.owner, &cast.modules)
             .await;
 
-        let widget_renders = render_widgets(widget_renders, &baseline.persistent, plugins.as_ref());
+        let variables = self
+            .variables
+            .snapshot(&VariableContext {
+                character: character.as_ref(),
+                persona: persona.as_ref(),
+                cast: Some(cast),
+                agent: Some(agent),
+            })
+            .housed(weaver::homes_of(cast, agent), &baseline.persistent);
+        let widget_renders = render_widgets(
+            widget_renders,
+            &baseline.persistent,
+            plugins.as_ref(),
+            &variables,
+        );
 
         let sources = match &plugins {
             Some(plugins) => {
@@ -957,15 +967,7 @@ impl ChatService {
                 lorebook_state: Mutex::new(None),
                 lorebook_ids: spec.lorebook_ids.as_deref(),
                 tokenizer: &tokenizer,
-                variables: self
-                    .variables
-                    .snapshot(&VariableContext {
-                        character: character.as_ref(),
-                        persona: persona.as_ref(),
-                        cast: Some(cast),
-                        agent: Some(agent),
-                    })
-                    .housed(weaver::homes_of(cast, agent), &baseline.persistent),
+                variables,
                 widget_prompts,
                 widget_renders: &widget_renders,
                 author_note,
@@ -1214,8 +1216,10 @@ impl ChatService {
                 policy.actor.clone(),
                 policy.realm.clone(),
             )
-            .map(|tool| tool.with_modules(Arc::clone(&module_values)))
-            {
+            .map(|tool| {
+                tool.with_modules(Arc::clone(&module_values))
+                    .with_variables(policy.variables.clone())
+            }) {
                 Ok(tool) => {
                     tracing::info!("Registering tool: {}", sig.name);
                     registry.register(tool)

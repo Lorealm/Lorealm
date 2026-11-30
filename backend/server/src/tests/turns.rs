@@ -880,3 +880,67 @@ async fn a_lorebook_entry_reads_and_overrides_char() {
     assert_eq!(world["agents"][handle]["mood"], json!("wary"), "{world:?}");
     assert!(world["agents"][handle].get("name").is_none(), "{world:?}");
 }
+
+#[tokio::test]
+async fn defaults_reach_conditions_actions_and_commands() {
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("On watch.").await).await;
+
+    let scout = h.character(h.user, "Scout").await;
+    let document = format!(
+        r##"{{
+  name: "Gate"
+  agents: [
+    {{
+      handle: "you"
+      name: "You"
+      kind: "player"
+      grants: [{{ channel: "world", access: "read" }}]
+    }}
+    {{
+      handle: "clerk"
+      name: "Clerk"
+      kind: "script"
+      script: r#"$[set_var("world:greeted", {{{{user:name}}}})]"#
+    }}
+    {{
+      handle: "scout"
+      name: "Scout"
+      kind: "llm"
+      character_id: "{scout}"
+      run_condition: r#"{{{{char:name}}}} == "Scout""#
+    }}
+  ]
+}}"##
+    );
+    let convo = counting_house(&h, &document).await;
+
+    turn(
+        &h,
+        convo,
+        json!({ "actions": [{ "run": r#"$[set_var("world:me", {{user:name}})]"# }] }),
+    )
+    .await
+    .unwrap();
+    let world = h
+        .chat
+        .agent_state(convo, "you", h.user, None)
+        .await
+        .unwrap();
+    assert_eq!(world["world"]["me"], json!("Me"), "{world:?}");
+    assert_eq!(world["world"]["greeted"], json!("Me"), "{world:?}");
+
+    let events = turn(&h, convo, json!({})).await.unwrap();
+    let [reply] = messages(&events).try_into().unwrap();
+    assert_eq!(reply.metadata["handle"], json!("scout"));
+
+    let vars = h.chat.conversation_variables(h.user, convo).await.unwrap();
+    assert_eq!(
+        vars.get("char", "name"),
+        Some(&weaver_lang::Value::String("Scout".into()))
+    );
+    assert_eq!(
+        vars.get("user", "name"),
+        Some(&weaver_lang::Value::String("Me".into()))
+    );
+}

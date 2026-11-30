@@ -13,6 +13,7 @@ use lorealm_storage::models::{UserWidget, WidgetMode};
 use crate::services::commands::CommandEffect;
 use crate::services::plugins::UserVocabulary;
 use crate::services::state::StatePool;
+use crate::services::variables::Variables;
 use crate::services::weaver::{WeaverHost, WeaverProfile};
 use crate::util::weaver::{ConversionError, json_to_weaver, weaver_to_json};
 
@@ -304,6 +305,7 @@ pub struct WidgetRenderer {
     pool: Arc<Mutex<StatePool>>,
     rendered: HashSet<String>,
     plugins: Option<UserVocabulary>,
+    variables: Variables,
 }
 
 impl WidgetRenderer {
@@ -313,12 +315,19 @@ impl WidgetRenderer {
             pool: Arc::new(Mutex::new(pool)),
             rendered: HashSet::new(),
             plugins: None,
+            variables: Variables::default(),
         }
     }
 
     /// Lets `render` templates call the user's plugin commands and processors.
     pub fn with_plugins(mut self, plugins: Option<UserVocabulary>) -> Self {
         self.plugins = plugins;
+        self
+    }
+
+    /// What `render` templates read as `char:` and `user:`.
+    pub fn with_variables(mut self, variables: Variables) -> Self {
+        self.variables = variables;
         self
     }
 
@@ -349,6 +358,7 @@ impl WidgetRenderer {
             Arc::clone(&self.pool),
             props,
             self.plugins.as_ref(),
+            &self.variables,
         )?;
 
         self.rendered.insert(widget.widget_id.clone());
@@ -363,6 +373,7 @@ fn eval_render(
     pool: Arc<Mutex<StatePool>>,
     props: HashMap<String, Value>,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> Option<String> {
     if template.trim().is_empty() {
         return None;
@@ -375,6 +386,7 @@ fn eval_render(
         .pool(pool)
         .args(props)
         .plugins(plugins.cloned())
+        .variables(variables.clone())
         .build()
         .evaluate_inline(body)
         .inspect_err(|e| tracing::warn!("widget {id} failed to render: {e}"))
@@ -387,6 +399,7 @@ pub fn render_widgets(
     templates: &[String],
     pool: &StatePool,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> Vec<String> {
     if templates.is_empty() {
         return Vec::new();
@@ -394,7 +407,7 @@ pub fn render_widgets(
     let pool = Arc::new(Mutex::new(pool.clone()));
     templates
         .iter()
-        .filter_map(|t| eval_render("", t, Arc::clone(&pool), HashMap::new(), plugins))
+        .filter_map(|t| eval_render("", t, Arc::clone(&pool), HashMap::new(), plugins, variables))
         .filter(|text| !text.trim().is_empty())
         .collect()
 }
@@ -792,7 +805,8 @@ mod tests {
             render_widgets(
                 &["Gold: {{n:gold}}".into(), String::new(), "   ".into()],
                 &pool,
-                None
+                None,
+                &Variables::default()
             ),
             vec!["Gold: 3".to_string()]
         );

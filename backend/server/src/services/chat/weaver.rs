@@ -15,7 +15,7 @@ use crate::{
         plugins::UserVocabulary,
         state::StatePool,
         tools::{Actor, EmittedEvent, RealmVariables},
-        variables::Homes,
+        variables::{Homes, Variables},
         weaver::{
             WeaverError, WeaverHost, WeaverProfile, bind_json_args, compile_expr, compile_template,
         },
@@ -248,6 +248,7 @@ pub(super) fn slice(world: &StatePool, read: &[ScopePattern]) -> StatePool {
 
 /// Compile and run weaver `source` against the WHOLE pool on behalf of
 /// `agent`
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_scoped(
     source: &str,
     params: &[Param],
@@ -256,12 +257,14 @@ pub(super) async fn run_scoped(
     world: &StatePool,
     view: &RealmVariables,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> Result<(String, StateDelta, Vec<EmittedEvent>), RealmError> {
     let host = WeaverHost::builder()
         .profile(WeaverProfile::RealmScript)
         .args(bind_json_args(params, &args).map_err(action_failed)?)
         .actor(Some(actor_of(agent)))
         .realm(view.clone())
+        .variables(variables.clone())
         .events(Default::default())
         .pool(Arc::new(StdMutex::new(world.clone())))
         .plugins(plugins.cloned())
@@ -285,6 +288,7 @@ pub(super) fn run_condition_passes(
     world: &StatePool,
     view: &RealmVariables,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> bool {
     let Some(src) = agent
         .run_condition
@@ -303,6 +307,7 @@ pub(super) fn run_condition_passes(
         .profile(WeaverProfile::RealmCondition)
         .actor(Some(actor_of(agent)))
         .realm(view.clone())
+        .variables(variables.clone())
         .pool(Arc::new(StdMutex::new(read)))
         .plugins(plugins.cloned())
         .build();
@@ -321,11 +326,13 @@ pub(super) fn run_director(
     world: &StatePool,
     view: &RealmVariables,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> Result<Vec<String>, RealmError> {
     let body = compile_template(source).map_err(director_failed)?;
     let host = WeaverHost::builder()
         .profile(WeaverProfile::RealmDirector)
         .realm(view.clone())
+        .variables(variables.clone())
         .pool(Arc::new(StdMutex::new(world.clone())))
         .plugins(plugins.cloned())
         .build();
@@ -410,7 +417,7 @@ mod tests {
     fn condition_passes(condition: &str, grants: Vec<AgentGrant>, world: &StatePool) -> bool {
         let a = agent(grants, Some(condition));
         let view = build_realm_state(std::slice::from_ref(&a), &TurnInfo::opening(), None, world);
-        run_condition_passes(&a, world, &view, None)
+        run_condition_passes(&a, world, &view, None, &Variables::default())
     }
 
     /// A world with `counter.n = 7`.
@@ -479,6 +486,7 @@ mod tests {
             &world(),
             &RealmVariables::default(),
             None,
+            &Variables::default(),
         ));
         assert!(condition_passes("   ", vec![grant("counter")], &world()));
     }
@@ -706,7 +714,13 @@ mod tests {
         let mut alice = agents[2].clone();
         alice.run_condition = Some("{{cast:llm.count}} == 2".into());
 
-        assert!(run_condition_passes(&alice, &StatePool::new(), &view, None));
+        assert!(run_condition_passes(
+            &alice,
+            &StatePool::new(),
+            &view,
+            None,
+            &Variables::default()
+        ));
     }
 
     #[test]
@@ -716,7 +730,7 @@ mod tests {
         let world = StatePool::new();
 
         assert_eq!(
-            run_director("  alice\n", &world, &view, None).unwrap(),
+            run_director("  alice\n", &world, &view, None, &Variables::default()).unwrap(),
             vec!["alice".to_string()]
         );
         assert_eq!(
@@ -724,21 +738,51 @@ mod tests {
                 "{# if {{cast:llm.count}} > 1 #}bob{# else #}alice{# endif #}",
                 &world,
                 &view,
-                None
+                None,
+                &Variables::default(),
             )
             .unwrap(),
             vec!["bob".to_string()]
         );
         assert_eq!(
-            run_director(r#"{# return ["alice", "bob"] #}"#, &world, &view, None).unwrap(),
+            run_director(
+                r#"{# return ["alice", "bob"] #}"#,
+                &world,
+                &view,
+                None,
+                &Variables::default()
+            )
+            .unwrap(),
             vec!["alice".to_string(), "bob".to_string()]
         );
         // Nobody acts.
-        assert!(run_director("   ", &world, &view, None).unwrap().is_empty());
+        assert!(
+            run_director("   ", &world, &view, None, &Variables::default())
+                .unwrap()
+                .is_empty()
+        );
         // A number is not a handle.
-        assert!(run_director("{# return 1 + 1 #}", &world, &view, None).is_err());
+        assert!(
+            run_director(
+                "{# return 1 + 1 #}",
+                &world,
+                &view,
+                None,
+                &Variables::default()
+            )
+            .is_err()
+        );
         // A director may not write.
-        assert!(run_director(r#"$[set_var("a:b", 1)]"#, &world, &view, None).is_err());
+        assert!(
+            run_director(
+                r#"$[set_var("a:b", 1)]"#,
+                &world,
+                &view,
+                None,
+                &Variables::default()
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -753,6 +797,7 @@ mod tests {
             &StatePool::new(),
             &view,
             None,
+            &Variables::default(),
         )
         .await
         .unwrap();
@@ -857,7 +902,7 @@ mod tests {
         // Turn zero: nobody has acted, so the opening is the player's.
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["me".to_string()]
         );
 
@@ -868,7 +913,7 @@ mod tests {
         };
         let view = build_realm_state(&cast, &after_llm, None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["me".to_string()]
         );
 
@@ -879,7 +924,7 @@ mod tests {
         };
         let view = build_realm_state(&cast, &after_player, None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["alice".to_string()]
         );
     }
@@ -901,7 +946,7 @@ mod tests {
 
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["alice".to_string()],
             "a cast with nobody to hand back to still runs the lottery"
         );
@@ -931,7 +976,7 @@ mod tests {
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         for _ in 0..50 {
             assert_eq!(
-                run_director(&source, &world, &view, None).unwrap(),
+                run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
                 vec!["alice".to_string()],
                 "the whole weight sits on alice"
             );
@@ -940,7 +985,9 @@ mod tests {
         let world = weighted(0.5, 0.5);
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         let picked: std::collections::BTreeSet<String> = (0..200)
-            .flat_map(|_| run_director(&source, &world, &view, None).unwrap())
+            .flat_map(|_| {
+                run_director(&source, &world, &view, None, &Variables::default()).unwrap()
+            })
             .collect();
         assert_eq!(
             picked,

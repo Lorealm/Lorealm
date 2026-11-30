@@ -15,6 +15,7 @@ use crate::{
         chat::{CancelGuard, ChatService, PromptMessage},
         context_template::PromptRole,
         state::StateService,
+        variables::Variables,
     },
 };
 
@@ -47,12 +48,28 @@ pub trait Generation: Send + Sync {
         profile_id: Snowflake,
         cancel: CancellationToken,
     ) -> Result<String, ChatError>;
+
+    async fn conversation_variables(
+        &self,
+        _owner: Snowflake,
+        _conversation_id: Snowflake,
+    ) -> Result<Variables, ChatError> {
+        Ok(Variables::default())
+    }
 }
 
 #[async_trait]
 impl Generation for ChatService {
     fn begin_cancel(&self, conversation_id: Snowflake) -> (CancellationToken, CancelGuard) {
         ChatService::begin_cancel(self, conversation_id)
+    }
+
+    async fn conversation_variables(
+        &self,
+        owner: Snowflake,
+        conversation_id: Snowflake,
+    ) -> Result<Variables, ChatError> {
+        ChatService::conversation_variables(self, owner, conversation_id).await
     }
 
     fn try_begin_cancel(
