@@ -13,6 +13,7 @@ requires = { hello = "^0.1" }
 
 [provides]
 events = ["ping"]
+functions = ["greet", "emit", "call"]
 # The same as `hello`, which loads first.
 import_hosts = ["chub.ai"]
 

@@ -13,8 +13,12 @@ hosts = ["example.com", "127.0.0.1:38417"]
 [definitions]
 api_keys = ["elevenlabs"]
 
+[compatibility]
+recommends = ["hello_addon"]
+
 [provides]
 import_hosts = ["chub.ai"]
+functions = ["greet", "fail", "crash", "emit", "call"]
 
 [structure]
 backend = "target/wasm32-wasip2/release/hello.wasm"

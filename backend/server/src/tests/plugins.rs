@@ -1526,6 +1526,179 @@ async fn a_chain_of_events_stops() {
     );
 }
 
+/// Has `caller` call `function` with `args`, from its frontend.
+async fn call_function(
+    h: &Harness,
+    caller: &str,
+    function: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, PluginError> {
+    h.plugins
+        .call_frontend(
+            h.user,
+            caller,
+            "call".into(),
+            serde_json::json!({"function": function, "args": args}),
+            None,
+            None,
+            false,
+        )
+        .await
+}
+
+/// The message of a failed call.
+fn failure(result: Result<serde_json::Value, PluginError>) -> String {
+    match result {
+        Err(PluginError::CallFailed(_, message)) => message,
+        other => panic!("expected a failed call, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_calls_another_plugins_function() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    let from_addon = call_function(
+        &h,
+        "hello_addon",
+        "hello.greet",
+        serde_json::json!({"name": "Ada"}),
+    )
+    .await
+    .unwrap();
+    let from_hello = call_function(
+        &h,
+        "hello",
+        "hello_addon.greet",
+        serde_json::json!({"name": "Bo"}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        from_addon,
+        serde_json::json!("Hello, Ada! (from hello_addon)")
+    );
+    assert_eq!(from_hello, serde_json::json!("Hello, Bo! (from hello)"));
+}
+
+#[tokio::test]
+async fn a_function_error_reaches_the_caller() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    let failed = call_function(&h, "hello_addon", "hello.fail", serde_json::json!({})).await;
+
+    assert!(failure(failed).contains("failed on purpose"));
+}
+
+#[tokio::test]
+async fn a_function_of_a_plugin_that_is_not_loaded_fails() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+
+    let failed = call_function(&h, "hello", "hello_addon.greet", serde_json::json!({})).await;
+
+    assert!(failure(failed).contains("not loaded"));
+}
+
+#[tokio::test]
+async fn a_call_back_into_a_running_plugin_is_refused() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    // `hello_addon` calls `hello`, which calls `hello_addon` back.
+    let looped = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call_function(
+            &h,
+            "hello_addon",
+            "hello.call",
+            serde_json::json!({"function": "hello_addon.greet", "args": {}}),
+        ),
+    )
+    .await
+    .expect("a loop of calls deadlocked");
+    let after = call_function(&h, "hello_addon", "hello.greet", serde_json::json!({})).await;
+
+    assert!(failure(looped).contains("already running"));
+    assert!(after.is_ok(), "{after:?}");
+}
+
+#[tokio::test]
+async fn events_a_called_function_emits_are_delivered() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    call_function(
+        &h,
+        "hello",
+        "hello_addon.emit",
+        serde_json::json!({"topic": "hello_addon.ping", "payload": "hi"}),
+    )
+    .await
+    .unwrap();
+    let received = h
+        .plugins
+        .call_frontend(
+            h.user,
+            "hello",
+            "event".into(),
+            serde_json::json!({}),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(received, serde_json::json!(r#"hello_addon.ping "hi""#));
+}
+
+#[tokio::test]
+async fn a_crash_in_a_called_function_stops_only_that_plugin() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    let crashed = call_function(&h, "hello_addon", "hello.crash", serde_json::json!({})).await;
+    let provider = h
+        .plugins
+        .call_frontend(
+            h.user,
+            "hello",
+            "greet".into(),
+            serde_json::json!({}),
+            None,
+            None,
+            false,
+        )
+        .await;
+    let caller = h
+        .plugins
+        .call_frontend(
+            h.user,
+            "hello_addon",
+            "greet".into(),
+            serde_json::json!({}),
+            None,
+            None,
+            false,
+        )
+        .await;
+    let logs = h.plugins.logs(h.user, "hello").await.unwrap();
+
+    assert!(crashed.is_err());
+    assert!(matches!(provider, Err(PluginError::NotFound(_))));
+    assert!(caller.is_ok(), "{caller:?}");
+    assert!(logs[0].message.starts_with("Plugin stopped"), "{logs:#?}");
+}
+
 #[tokio::test]
 async fn after_generate_reaches_enabled_plugins() {
     let h = harness().await;

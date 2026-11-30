@@ -129,18 +129,68 @@ pub struct FrontendEvent {
     pub payload: serde_json::Value,
 }
 
-/// A user's mounted plugins, in load order.
+/// A user's mounted plugins.
 struct Mounted {
-    user_id: Snowflake,
-    plugins: Vec<(String, LoadedPlugin)>,
-    /// Each loaded plugin's `[provides] import_hosts`, in load order.
+    loaded: Arc<Loaded>,
+    /// Each loaded plugin's `[provides] import_hosts`.
     importers: Vec<(String, Vec<String>)>,
     last_used: Instant,
+}
+
+/// One user's loaded plugins
+struct Loaded {
+    user_id: Snowflake,
     logs: Arc<PluginLogs>,
+    plugins: std::sync::Mutex<Vec<(String, Arc<Mutex<LoadedPlugin>>)>>,
+    /// What plugins emitted while answering function calls.
+    emitted: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 /// One user's mount slot: `None` until their plugins are first needed.
 type Slot = Arc<Mutex<Option<Mounted>>>;
+
+impl Loaded {
+    fn get(&self, handle: &str) -> Option<Arc<Mutex<LoadedPlugin>>> {
+        let plugins = self.plugins.lock().expect("plugin list lock poisoned");
+        let (_, plugin) = plugins.iter().find(|(h, _)| h == handle)?;
+        Some(Arc::clone(plugin))
+    }
+
+    fn handles(&self) -> Vec<String> {
+        let plugins = self.plugins.lock().expect("plugin list lock poisoned");
+        plugins.iter().map(|(h, _)| h.clone()).collect()
+    }
+
+    fn take_emitted(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.emitted.lock().expect("emitted lock poisoned"))
+    }
+
+    async fn run<T>(
+        &self,
+        handle: &str,
+        plugin: &mut LoadedPlugin,
+        op: impl AsyncFnOnce(&mut LoadedPlugin) -> Result<T, lorealm_plugins::PluginError>,
+    ) -> Result<T, String> {
+        let err = match op(plugin).await {
+            Ok(value) => return Ok(value),
+            Err(err) => err,
+        };
+
+        if !matches!(err, lorealm_plugins::PluginError::Call(_)) {
+            let message =
+                "Plugin stopped after a crash. It will load again the next time your plugins load.";
+            self.logs
+                .host(self.user_id, handle, Level::Warn, message.into())
+                .await;
+            self.plugins
+                .lock()
+                .expect("plugin list lock poisoned")
+                .retain(|(h, _)| h != handle);
+        }
+
+        Err(err.to_string())
+    }
+}
 
 impl Mounted {
     /// Runs `op` against `handle`'s plugin, then delivers the events it
@@ -151,13 +201,9 @@ impl Mounted {
         op: impl AsyncFnOnce(&mut LoadedPlugin) -> Result<T, lorealm_plugins::PluginError>,
     ) -> Result<T, String> {
         self.last_used = Instant::now();
-        let Some(i) = self.plugins.iter().position(|(h, _)| h == handle) else {
-            return Err(format!("plugin `{handle}` is not loaded"));
-        };
-        let value = self.run(i, op).await?;
-        let emitted = self.plugins[i].1.take_emitted();
+        let (result, emitted) = self.run(handle, op).await;
         self.deliver(emitted).await;
-        Ok(value)
+        result
     }
 
     /// Hands `value` to each plugin in load order, each seeing the last one's
@@ -172,8 +218,7 @@ impl Mounted {
             T,
         ) -> Result<ControlFlow<B, T>, lorealm_plugins::PluginError>,
     ) -> Result<T, B> {
-        let handles: Vec<String> = self.plugins.iter().map(|(h, _)| h.clone()).collect();
-        for handle in handles {
+        for handle in self.loaded.handles() {
             let input = value.clone();
             match self
                 .call(&handle, async |p| op(&handle, p, input).await)
@@ -190,8 +235,13 @@ impl Mounted {
     /// Lets each plugin in `slot` flush with `shutdown`, then empties it.
     async fn shut_down(slot: &mut Option<Mounted>) {
         if let Some(mounted) = slot.as_mut() {
-            // Dependents first, so a plugin's dependencies outlive it.
-            mounted.plugins.reverse();
+            mounted
+                .loaded
+                .plugins
+                .lock()
+                .expect("plugin list lock poisoned")
+                .reverse();
+
             let _: Result<_, Infallible> = mounted
                 .pipe((), async move |_, p, ()| {
                     p.shutdown().await?;
@@ -207,57 +257,40 @@ impl Mounted {
     async fn deliver(&mut self, emitted: Vec<(String, String)>) {
         let mut queue: VecDeque<_> = emitted.into_iter().map(|e| (e, 1)).collect();
         while let Some(((topic, payload), depth)) = queue.pop_front() {
-            let mut i = 0;
-            while i < self.plugins.len() {
-                let count = self.plugins.len();
+            for handle in self.loaded.handles() {
                 let (t, p) = (topic.clone(), payload.clone());
-                let _ = self
-                    .run(i, async move |plugin| plugin.custom_event(t, p).await)
+                let (_, emitted) = self
+                    .run(&handle, async move |plugin| plugin.custom_event(t, p).await)
                     .await;
-                // It crashed and was removed.
-                if self.plugins.len() < count {
-                    continue;
-                }
-                let emitted = self.plugins[i].1.take_emitted();
                 if depth < MAX_EVENT_DEPTH {
                     queue.extend(emitted.into_iter().map(|e| (e, depth + 1)));
                 } else if !emitted.is_empty() {
                     let message = format!(
                         "Dropped the events it emitted: a chain of events stops at {MAX_EVENT_DEPTH}."
                     );
-                    let handle = &self.plugins[i].0;
-                    self.logs
-                        .host(self.user_id, handle, Level::Warn, message)
+                    let logs = &self.loaded.logs;
+                    logs.host(self.loaded.user_id, &handle, Level::Warn, message)
                         .await;
                 }
-                i += 1;
             }
         }
     }
 
-    /// Runs `op` against the `i`th plugin. A plugin whose call trapped (f.ex.
-    /// timed out) can't be entered again, so it is unmounted until the user's
-    /// plugins next load.
+    /// Runs `op` against `handle`'s plugin.
     async fn run<T>(
-        &mut self,
-        i: usize,
+        &self,
+        handle: &str,
         op: impl AsyncFnOnce(&mut LoadedPlugin) -> Result<T, lorealm_plugins::PluginError>,
-    ) -> Result<T, String> {
-        let handle = self.plugins[i].0.clone();
-        // On failure, the plugin crate logged why.
-        let err = match op(&mut self.plugins[i].1).await {
-            Ok(value) => return Ok(value),
-            Err(err) => err,
+    ) -> (Result<T, String>, Vec<(String, String)>) {
+        let Some(plugin) = self.loaded.get(handle) else {
+            return (Err(format!("plugin `{handle}` is not loaded")), Vec::new());
         };
-        if !matches!(err, lorealm_plugins::PluginError::Call(_)) {
-            let message =
-                "Plugin stopped after a crash. It will load again the next time your plugins load.";
-            self.logs
-                .host(self.user_id, &handle, Level::Warn, message.into())
-                .await;
-            self.plugins.remove(i);
-        }
-        Err(err.to_string())
+        let mut plugin = plugin.lock().await;
+        let result = self.loaded.run(handle, &mut plugin, op).await;
+        let mut emitted = plugin.take_emitted();
+        drop(plugin);
+        emitted.extend(self.loaded.take_emitted());
+        (result, emitted)
     }
 }
 
@@ -637,7 +670,15 @@ impl PluginService {
             .await
             .unwrap_or_default();
         let guard = slot.lock().await;
-        let plugins = guard.as_ref().map_or(&[][..], |m| m.plugins.as_slice());
+        let mut plugins = Vec::new();
+        if let Some(mounted) = guard.as_ref() {
+            for handle in mounted.loaded.handles() {
+                if let Some(plugin) = mounted.loaded.get(&handle) {
+                    let registrations = plugin.lock().await.registrations().clone();
+                    plugins.push((handle, registrations));
+                }
+            }
+        }
         if plugins.is_empty() && modules.is_empty() {
             return None;
         }
@@ -653,7 +694,7 @@ impl PluginService {
                 ))
             })
             .collect();
-        Some(UserVocabulary::new(Arc::clone(&slot), plugins, &infos).with_modules(modules))
+        Some(UserVocabulary::new(Arc::clone(&slot), &plugins, &infos).with_modules(modules))
     }
 
     /// A frontend entry the plugin declared, if the user has it enabled.
@@ -703,7 +744,7 @@ impl PluginService {
         let mut guard = slot.lock().await;
         let mounted = guard
             .as_mut()
-            .filter(|m| m.plugins.iter().any(|(h, _)| h == handle))
+            .filter(|m| m.loaded.get(handle).is_some())
             .ok_or_else(|| PluginError::NotFound(handle.to_owned()))?;
         let args = args.to_string();
         let (conversation, message) = (conversation.map(|id| id.0), message.map(|id| id.0));
@@ -1151,7 +1192,13 @@ impl PluginService {
         key_types.dedup();
         let key_types = Arc::new(key_types);
 
-        let mut plugins = Vec::new();
+        let mounted = Arc::new(Loaded {
+            user_id,
+            logs: Arc::clone(&self.logs),
+            plugins: Default::default(),
+            emitted: Default::default(),
+        });
+
         let mut importers: Vec<(String, Vec<String>)> = Vec::new();
         for package in loaded {
             let handle = package.manifest.plugin.handle.clone();
@@ -1175,6 +1222,7 @@ impl PluginService {
                 http: self.http.clone(),
                 user_agent: fetch::user_agent(&handle, &package.manifest.plugin.version),
                 frontend: self.frontend.clone(),
+                loaded: Arc::downgrade(&mounted),
             });
 
             let Ok(mut plugin) = self.host.instantiate(package, services).await else {
@@ -1198,16 +1246,20 @@ impl PluginService {
                     importers.push((handle.clone(), hosts.clone()));
                 }
 
-                plugins.push((handle, plugin));
+                mounted
+                    .plugins
+                    .lock()
+                    .expect("plugin list lock poisoned")
+                    .push((handle, Arc::new(Mutex::new(plugin))));
             }
         }
+        // Like the events `upgrade` emits, these are dropped.
+        mounted.take_emitted();
 
         *guard = Some(Mounted {
-            user_id,
-            plugins,
+            loaded: mounted,
             importers,
             last_used: Instant::now(),
-            logs: Arc::clone(&self.logs),
         });
         drop(guard);
         slot
@@ -1278,7 +1330,7 @@ impl PluginService {
                 .lock()
                 .await
                 .as_ref()
-                .is_some_and(|m| m.plugins.iter().any(|(h, _)| h == handle));
+                .is_some_and(|m| m.loaded.get(handle).is_some());
             if runs {
                 self.unmount(user_id).await;
             }
@@ -1421,6 +1473,8 @@ struct UserServices {
     /// Sent with its requests unless they set their own.
     user_agent: String,
     frontend: broadcast::Sender<FrontendEvent>,
+    /// The user's loaded plugins, for `call_function`.
+    loaded: Weak<Loaded>,
 }
 
 impl UserServices {
@@ -1599,6 +1653,37 @@ impl HostServices for UserServices {
 
     async fn log(&self, entries: Vec<LogEntry>) {
         self.logs.write(self.user_id, &self.handle, entries).await;
+    }
+
+    async fn call_function(
+        &self,
+        provider: String,
+        name: String,
+        args: String,
+        conversation: Option<i64>,
+    ) -> Result<String, String> {
+        let not_loaded = || format!("plugin `{provider}` is not loaded");
+        let loaded = self.loaded.upgrade().ok_or_else(not_loaded)?;
+        let plugin = loaded.get(&provider).ok_or_else(not_loaded)?;
+        // Taken means it's further up this call; waiting would deadlock.
+        let Ok(mut plugin) = plugin.try_lock() else {
+            return Err(format!(
+                "plugin `{provider}` is already running: it called this plugin, directly or through others"
+            ));
+        };
+        let caller = self.handle.clone();
+        let result = loaded
+            .run(&provider, &mut plugin, async |p| {
+                p.call_function(caller, name, args, conversation).await
+            })
+            .await;
+        let emitted = plugin.take_emitted();
+        loaded
+            .emitted
+            .lock()
+            .expect("emitted lock poisoned")
+            .extend(emitted);
+        result
     }
 }
 

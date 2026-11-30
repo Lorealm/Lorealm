@@ -26,9 +26,10 @@ pub struct EvalContextHandle;
 
 use lorealm::plugin::types::{
     Block, ChatMessage, CommandCall, CommandSignature, CustomEvent, Finalizing, FrontendCall,
-    Generated, Hook, HttpRequest, HttpResponse, Level, LorebookActivation, LorebookEntry, Message,
-    MessageRange, Persona, ProcessorCall, ProcessorSignature, PromptAssembly, SourceCall,
-    SourceNode, ToolInvocation, ToolOutput, TurnEnded, TurnStarted, UserInput, Verdict,
+    FunctionCall, Generated, Hook, HttpRequest, HttpResponse, Level, LorebookActivation,
+    LorebookEntry, Message, MessageRange, Persona, ProcessorCall, ProcessorSignature,
+    PromptAssembly, SourceCall, SourceNode, ToolInvocation, ToolOutput, TurnEnded, TurnStarted,
+    UserInput, Verdict,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -161,6 +162,15 @@ pub trait HostServices: Send + Sync {
     async fn send_frontend(&self, name: String, payload: String) -> Result<(), String>;
     /// Stores an image, returning its `sha256:` URI.
     async fn store_image(&self, bytes: Vec<u8>) -> Result<String, String>;
+    /// Calls `provider`'s function `name` for the plugin, returning its JSON
+    /// result.
+    async fn call_function(
+        &self,
+        provider: String,
+        name: String,
+        args: String,
+        conversation: Option<i64>,
+    ) -> Result<String, String>;
     /// Receives what the plugin and the host logged during one call.
     async fn log(&self, entries: Vec<LogEntry>);
 }
@@ -183,6 +193,10 @@ pub struct PluginState {
     handle: String,
     /// The manifest's `[provides] events`.
     provides: Vec<String>,
+    /// The manifest's `[provides] functions`.
+    functions: Vec<String>,
+    /// The plugins it may call; The ones listed in `requires` and `recommends`.
+    dependencies: Vec<String>,
     /// The topics passed to `subscribe`.
     subscriptions: Vec<String>,
     /// What the current call emitted, as `(topic, payload)`.
@@ -379,6 +393,38 @@ impl lorealm::plugin::host::Host for PluginState {
         Ok(())
     }
 
+    async fn call_function(&mut self, function: String, args: String) -> Result<String, String> {
+        if self.initializing {
+            return Err("functions can't be called during `init`".into());
+        }
+        let Some((provider, name)) = function.split_once('.') else {
+            return Err(format!("`{function}` isn't `handle.name`"));
+        };
+        if !self.dependencies.iter().any(|d| d == provider) {
+            let message =
+                format!("`{provider}` isn't in the manifest's `requires` or `recommends`");
+            self.logs
+                .record(Level::Warn, LogSource::Host, message.clone());
+            return Err(message);
+        }
+
+        // Time spent waiting doesn't count toward the limit.
+        let start = Instant::now();
+
+        let result = self
+            .services
+            .call_function(
+                provider.to_owned(),
+                name.to_owned(),
+                args,
+                self.conversation,
+            )
+            .await;
+
+        self.waited += start.elapsed();
+        result
+    }
+
     async fn send_frontend(&mut self, name: String, payload: String) -> Result<(), String> {
         self.services.send_frontend(name, payload).await
     }
@@ -541,6 +587,16 @@ impl PluginHost {
             registrations: Registrations::default(),
             handle: package.manifest.plugin.handle.clone(),
             provides: package.manifest.provides.events.clone(),
+            functions: package.manifest.provides.functions.clone(),
+            dependencies: {
+                let compatibility = &package.manifest.compatibility;
+                compatibility
+                    .requires
+                    .keys()
+                    .chain(&compatibility.recommends)
+                    .cloned()
+                    .collect()
+            },
             subscriptions: Vec::new(),
             emitted: Vec::new(),
             initializing: true,
@@ -855,6 +911,36 @@ impl LoadedPlugin {
         }
     }
 
+    /// Calls one of the plugin's `[provides] functions` for `caller`, with
+    /// JSON arguments.
+    pub async fn call_function(
+        &mut self,
+        caller: String,
+        name: String,
+        args: String,
+        conversation: Option<i64>,
+    ) -> Result<String, PluginError> {
+        let state = self.store.data();
+        if !state.functions.contains(&name) {
+            return Err(PluginError::Call(format!(
+                "`{}` doesn't provide a function `{name}`",
+                state.handle
+            )));
+        }
+        match self
+            .handle(Event::Function(FunctionCall {
+                caller,
+                name,
+                args,
+                conversation,
+            }))
+            .await?
+        {
+            Response::Function(value) => Ok(value),
+            _ => Err(mismatch("function")),
+        }
+    }
+
     /// Delivers an event emitted under `topic`. Does nothing if the plugin
     /// didn't subscribe to it.
     pub async fn custom_event(
@@ -907,6 +993,7 @@ fn acting(event: &Event) -> (Option<i64>, bool) {
         Event::PromptBuild(prompt) => (prompt.conversation, false),
         Event::LorebookActivate(activation) => (activation.conversation, false),
         Event::Source(call) => (call.conversation, false),
+        Event::Function(call) => (call.conversation, false),
         Event::Frontend(call) => (call.conversation, call.blocking),
         Event::Import(_) => (None, true),
         Event::AfterGenerate(generated) => (Some(generated.conversation), false),
