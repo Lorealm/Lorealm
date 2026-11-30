@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use weaver_lang::{
-    EvalContext, EvalError, EvalErrorKind, InputDecl, Registry, Value, ValueDoc,
-    evaluate_value_doc, parse_value_doc,
+    EvalContext, EvalError, EvalErrorKind, InputDecl, Registry, Value, ValueDoc, ast::expr::Expr,
+    bind_inputs, eval_expr_value, parse_value_doc,
 };
 
 use lorealm_storage::{
@@ -12,10 +13,85 @@ use lorealm_storage::{
 
 use crate::util::weaver::{describe_parse_errors, json_to_weaver, weaver_to_json};
 
-/// The declarations in `source`, which holds only an `#inputs` block.
 pub fn declarations(source: &str) -> Result<Vec<InputDecl>, String> {
-    // A document needs a value after its inputs; settings have none.
-    Ok(parse(&format!("{source}\n{{}}"))?.inputs)
+    Ok(split(source)?.0)
+}
+
+fn split(source: &str) -> Result<(Vec<InputDecl>, Option<Expr>), String> {
+    match parse_value_doc(&format!("{source}\n{{}}")) {
+        Ok(doc) => Ok((doc.inputs, None)),
+        Err(_) => parse(source).map(|doc| (doc.inputs, Some(doc.value))),
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Item {
+    Input(String),
+    Node(Node),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Node {
+    Group(String, Vec<Item>),
+    Row(Vec<Item>),
+    Column(Vec<Item>),
+    Tabs(Vec<Tab>),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Tab {
+    Tab(String, Vec<Item>),
+}
+
+pub fn layout(
+    source: &str,
+    draft: &serde_json::Map<String, serde_json::Value>,
+    keys: &Keys,
+) -> Result<Option<Vec<Item>>, String> {
+    let (decls, Some(value)) = split(source)? else {
+        return Ok(None);
+    };
+
+    let registry = registry(keys);
+    let mut ctx = KeyContext::new(keys);
+
+    for decl in &decls {
+        let one = std::slice::from_ref(decl);
+        let value = draft
+            .get(&decl.name)
+            .and_then(|v| json_to_weaver(v).ok())
+            .and_then(|v| {
+                let given = BTreeMap::from([(decl.name.clone(), v)]);
+                bind_inputs(one, &given, &mut ctx, &registry).ok()
+            })
+            .or_else(|| bind_inputs(one, &BTreeMap::new(), &mut ctx, &registry).ok())
+            .and_then(|mut bound| bound.remove(&decl.name))
+            .unwrap_or(Value::None);
+        ctx.inputs.insert(decl.name.clone(), value);
+    }
+
+    let layout = eval_expr_value(&value, &mut ctx, &registry)
+        .map_err(|e| format!("layout: {}", e.message))?;
+    let json = weaver_to_json(&layout).map_err(|e| e.to_string())?;
+    let items: Vec<Item> = serde_json::from_value(json).map_err(|e| format!("layout: {e}"))?;
+
+    check(&items, &decls)?;
+
+    Ok(Some(items))
+}
+
+fn check(items: &[Item], decls: &[InputDecl]) -> Result<(), String> {
+    items.iter().try_for_each(|item| match item {
+        Item::Input(name) if decls.iter().any(|d| &d.name == name) => Ok(()),
+        Item::Input(name) => Err(format!("layout: no input named {name}")),
+        Item::Node(Node::Group(_, items) | Node::Row(items) | Node::Column(items)) => {
+            check(items, decls)
+        }
+        Item::Node(Node::Tabs(tabs)) => tabs
+            .iter()
+            .try_for_each(|Tab::Tab(_, items)| check(items, decls)),
+    })
 }
 
 pub type Keys = BTreeMap<String, Vec<String>>;
@@ -85,34 +161,46 @@ pub fn resolve(
     values: &serde_json::Map<String, serde_json::Value>,
     keys: &Keys,
 ) -> Result<serde_json::Value, String> {
-    // The value collects every input, so evaluating it also applies defaults.
-    let fields: Vec<String> = declarations(source)?
-        .iter()
-        .map(|d| format!("{0}: {{{{input:{0}}}}}", d.name))
-        .collect();
-    let doc = parse(&format!("{source}\n{{ {} }}", fields.join(", ")))?;
-
-    let mut bound = BTreeMap::new();
+    let decls = declarations(source)?;
+    let mut given = BTreeMap::new();
     for (name, value) in values {
         let value = json_to_weaver(value).map_err(|e| format!("input {name}: {e}"))?;
-        bound.insert(name.clone(), value);
+        given.insert(name.clone(), value);
     }
+    let settings = bind_inputs(&decls, &given, &mut KeyContext::new(keys), &registry(keys))
+        .map_err(|e| describe(&decls, e))?;
+    weaver_to_json(&Value::Object(settings)).map_err(|e| e.to_string())
+}
+
+fn registry(keys: &Keys) -> Registry {
     let mut registry = Registry::new();
     for kind in keys.keys() {
         registry.register_kind(kind);
     }
-    let settings = evaluate_value_doc(&doc, &bound, &mut KeyContext(keys.clone()), &registry)
-        .map_err(|e| describe(&doc, e))?;
-    weaver_to_json(&settings).map_err(|e| e.to_string())
+    registry
 }
 
 /// Settings have no variables, triggers or documents; only their `Ref<type>`
-/// values need the host.
-struct KeyContext(Keys);
+struct KeyContext {
+    keys: Keys,
+    inputs: BTreeMap<String, Value>,
+}
+
+impl KeyContext {
+    fn new(keys: &Keys) -> Self {
+        Self {
+            keys: keys.clone(),
+            inputs: BTreeMap::new(),
+        }
+    }
+}
 
 impl EvalContext for KeyContext {
-    fn resolve_variable(&self, _: &str, _: &str) -> Result<Option<Value>, EvalError> {
-        Ok(None)
+    fn resolve_variable(&self, scope: &str, name: &str) -> Result<Option<Value>, EvalError> {
+        Ok(match scope {
+            "input" => self.inputs.get(name).cloned(),
+            _ => None,
+        })
     }
 
     fn set_variable(&mut self, _: &str, _: &str, _: Value) -> Result<(), EvalError> {
@@ -130,7 +218,7 @@ impl EvalContext for KeyContext {
     fn validate_input(&self, kind: &str, value: &Value) -> Result<(), EvalError> {
         let held = matches!(value, Value::None)
             || value.as_string().is_some_and(|id| {
-                self.0
+                self.keys
                     .get(kind)
                     .is_some_and(|ids| ids.iter().any(|i| i == id))
             });
@@ -155,8 +243,8 @@ fn parse(source: &str) -> Result<ValueDoc, String> {
 }
 
 /// Names the setting an error is about, where Weaver's message doesn't.
-fn describe(doc: &ValueDoc, e: EvalError) -> String {
-    let decl = doc.inputs.iter().find(|d| Some(d.span) == e.span);
+fn describe(decls: &[InputDecl], e: EvalError) -> String {
+    let decl = decls.iter().find(|d| Some(d.span) == e.span);
     // Some of Weaver's messages already name it.
     let named = e.message.starts_with("input ") || e.message.starts_with("missing required input");
     match decl {
@@ -289,8 +377,57 @@ autoplay: bool
         );
     }
 
+    const LAYOUT: &str = r#"#inputs
+provider: enum("elevenlabs", "openai") = "elevenlabs"
+voice: string
+model: string = "tts-1"
+
+[
+  "provider"
+  {# if input:provider == "elevenlabs" #}
+    Group("ElevenLabs", ["voice"])
+  {# else #}
+    Tabs([Tab("OpenAI", [Row(["model"])])])
+  {# endif #}
+]
+"#;
+
+    fn layout_of(source: &str, draft: serde_json::Value) -> Result<serde_json::Value, String> {
+        let items = layout(source, &values(draft), &Keys::new())?;
+        Ok(serde_json::to_value(items).unwrap())
+    }
+
     #[test]
-    fn rejects_a_value_after_the_inputs() {
-        assert!(declarations("#inputs\nx: bool\n\n{ a: 1 }").is_err());
+    fn a_layout_follows_the_draft() {
+        assert_eq!(
+            layout_of(LAYOUT, json!({})).unwrap(),
+            json!(["provider", { "Group": ["ElevenLabs", ["voice"]] }])
+        );
+        assert_eq!(
+            layout_of(LAYOUT, json!({ "provider": "openai" })).unwrap(),
+            json!(["provider", { "Tabs": [{ "Tab": ["OpenAI", [{ "Row": ["model"] }]] }] }])
+        );
+        // A value that doesn't hold yet reads as the default.
+        assert_eq!(
+            layout_of(LAYOUT, json!({ "provider": "bob" })).unwrap(),
+            layout_of(LAYOUT, json!({})).unwrap()
+        );
+    }
+
+    #[test]
+    fn settings_with_a_layout_resolve_as_without() {
+        let settings = resolve(LAYOUT, &values(json!({ "voice": "rachel" })), &Keys::new());
+        assert_eq!(
+            settings.unwrap(),
+            json!({ "provider": "elevenlabs", "voice": "rachel", "model": "tts-1" })
+        );
+        assert_eq!(layout_of(SOURCE, json!({})).unwrap(), json!(null));
+    }
+
+    #[test]
+    fn a_layout_names_only_inputs() {
+        let source = "#inputs\nx: bool\n\n[Row([\"x\", \"y\"])]";
+        assert!(layout_of(source, json!({})).unwrap_err().contains("no input named y"));
+        assert!(layout_of("#inputs\nx: bool\n\n[1]", json!({})).is_err());
     }
 }

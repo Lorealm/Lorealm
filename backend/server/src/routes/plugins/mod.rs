@@ -38,6 +38,10 @@ pub(super) fn router(app_state: Arc<AppState>, middleware_state: SessionMiddlewa
         .route("/{handle}/call", post(handlers::call_plugin))
         .route("/events", post(handlers::frontend_events))
         .route("/{handle}/settings", put(handlers::save_plugin_settings))
+        .route(
+            "/{handle}/settings/layout",
+            post(handlers::plugin_settings_layout),
+        )
         .route("/{handle}/update", post(handlers::update_plugin))
         .route("/{handle}/reload", post(handlers::reload_plugin))
         .route(

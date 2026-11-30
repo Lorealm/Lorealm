@@ -4,7 +4,15 @@ import type { JsonValue, Snowflake } from './core.js';
 export interface PluginSettings {
 	inputs: InputSpec[];
 	values: Record<string, unknown>;
+	layout: SettingsItem[] | null;
 }
+
+export type SettingsItem =
+	| string
+	| { Group: [title: string, items: SettingsItem[]] }
+	| { Row: SettingsItem[] }
+	| { Column: SettingsItem[] }
+	| { Tabs: { Tab: [title: string, items: SettingsItem[]] }[] };
 
 /** Where a plugin's frontend call came from. */
 export interface PluginCallSlot {

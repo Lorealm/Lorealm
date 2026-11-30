@@ -117,6 +117,7 @@ impl Refusal {
 pub struct PluginSettings {
     pub inputs: Vec<InputSpec>,
     pub values: serde_json::Map<String, serde_json::Value>,
+    pub layout: Option<Vec<settings::Item>>,
 }
 
 /// What a plugin's backend sent its frontend.
@@ -829,8 +830,23 @@ impl PluginService {
         };
         Ok(PluginSettings {
             inputs: inputs.iter().map(InputSpec::of).collect(),
+            layout: settings::layout(&source, &values, &keys).map_err(invalid)?,
             values,
         })
+    }
+
+    pub async fn settings_layout(
+        &self,
+        user_id: Snowflake,
+        handle: &str,
+        draft: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Vec<settings::Item>>, PluginError> {
+        let Some(source) = self.settings_source(user_id, handle).await? else {
+            return Ok(None);
+        };
+        let keys = self.keys(user_id).await?;
+        settings::layout(&source, &draft, &keys)
+            .map_err(|reason| PluginError::InvalidSettings(handle.to_owned(), reason))
     }
 
     /// Saves the user's settings for `handle`, if they fit what it asks for.

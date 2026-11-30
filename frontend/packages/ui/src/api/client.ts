@@ -57,7 +57,8 @@ import type {
 	PluginCallSlot,
 	PluginEvent,
 	PluginLog,
-	PluginSettings
+	PluginSettings,
+	SettingsItem
 } from '#lib/types/plugins.js';
 import type {
 	Blueprint,
@@ -499,6 +500,9 @@ export function createApiClient(platform: PlatformAPI) {
 			settings: (handle: string) => http.get<PluginSettings>(`/api/v1/plugins/${handle}/settings`),
 			saveSettings: (handle: string, values: Record<string, unknown>) =>
 				http.put(`/api/v1/plugins/${handle}/settings`, values),
+			/** The settings layout for what the user has entered so far. */
+			settingsLayout: (handle: string, values: Record<string, unknown>) =>
+				http.post<SettingsItem[] | null>(`/api/v1/plugins/${handle}/settings/layout`, values),
 			/** A slot entry's HTML. */
 			frontendEntry: async (handle: string, entry: string) =>
 				(
@@ -506,10 +510,6 @@ export function createApiClient(platform: PlatformAPI) {
 				).text(),
 			/**
 			 * A call from the plugin's frontend to its own backend.
-			 *
-			 * `slot` says
-			 * where the call came from: which conversation and message it is
-			 * showing, and whether the user is waiting for the answer.
 			 */
 			call: (handle: string, name: string, args: JsonValue, slot: PluginCallSlot) =>
 				http.post<JsonValue>(`/api/v1/plugins/${handle}/call`, {
