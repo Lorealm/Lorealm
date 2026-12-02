@@ -145,6 +145,7 @@ pub async fn session_auth_middleware(
 
     let bearer_rotation = deliver_rotated_session_token(&state, &cookies, &validated, &source);
 
+    crate::telemetry::record_user(validated.session.user_id);
     request.extensions_mut().insert(AuthenticatedSession {
         session_id: validated.session.id,
         user_id: validated.session.user_id,
@@ -195,6 +196,7 @@ pub async fn session_csrf_middleware(
 
     let bearer_rotation = deliver_rotated_session_token(&state, &cookies, &validated, &source);
 
+    crate::telemetry::record_user(validated.session.user_id);
     request.extensions_mut().insert(AuthenticatedSession {
         session_id: validated.session.id,
         user_id: validated.session.user_id,

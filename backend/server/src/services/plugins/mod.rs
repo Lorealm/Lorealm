@@ -178,6 +178,7 @@ impl Loaded {
         };
 
         if !matches!(err, lorealm_plugins::PluginError::Call(_)) {
+            tracing::warn!(plugin = handle, user_id = %self.user_id, error = %err, "plugin crashed and was unloaded");
             let message =
                 "Plugin stopped after a crash. It will load again the next time your plugins load.";
             self.logs
@@ -196,6 +197,7 @@ impl Loaded {
 impl Mounted {
     /// Runs `op` against `handle`'s plugin, then delivers the events it
     /// emitted.
+    #[tracing::instrument(level = "debug", name = "plugin.call", skip_all, fields(plugin = handle))]
     async fn call<T>(
         &mut self,
         handle: &str,
@@ -601,6 +603,7 @@ impl PluginService {
             .await?;
         self.unmount(user_id).await;
         self.collect(handle).await;
+        tracing::info!(plugin = handle, version = %target, %user_id, "plugin enabled");
         Ok(())
     }
 
@@ -623,6 +626,7 @@ impl PluginService {
         self.storage.disable_user_plugin(user_id, handle).await?;
         self.unmount(user_id).await;
         self.collect(handle).await;
+        tracing::info!(plugin = handle, %user_id, "plugin disabled");
         Ok(())
     }
 
@@ -656,6 +660,7 @@ impl PluginService {
         self.vocabulary_with(user_id, &[]).await
     }
 
+    #[tracing::instrument(level = "debug", name = "plugin.vocabulary", skip_all)]
     pub async fn vocabulary_with(
         &self,
         user_id: Snowflake,
@@ -868,13 +873,13 @@ impl PluginService {
         // A plugin that isn't loaded reads them when it next loads.
         if let Some(slot) = self.mounted.get(&user_id).map(|s| Arc::clone(s.value())) {
             let handle = handle.to_owned();
-            tokio::spawn(async move {
+            tokio::spawn(tracing::Instrument::in_current_span(async move {
                 if let Some(mounted) = slot.lock().await.as_mut() {
                     let _ = mounted
                         .call(&handle, async move |p| p.settings_changed().await)
                         .await;
                 }
-            });
+            }));
         }
         Ok(())
     }
@@ -1153,6 +1158,7 @@ impl PluginService {
 
     /// The user's mount slot, filled on first use. A plugin that fails to
     /// load is logged and left out.
+    #[tracing::instrument(level = "debug", name = "plugin.mount", skip_all, fields(%user_id))]
     async fn mount(&self, user_id: Snowflake) -> Slot {
         let slot = Arc::clone(self.mounted.entry(user_id).or_default().value());
         let mut guard = slot.lock().await;
@@ -1241,8 +1247,12 @@ impl PluginService {
                 loaded: Arc::downgrade(&mounted),
             });
 
-            let Ok(mut plugin) = self.host.instantiate(package, services).await else {
-                continue;
+            let mut plugin = match self.host.instantiate(package, services).await {
+                Ok(plugin) => plugin,
+                Err(err) => {
+                    tracing::warn!(plugin = %handle, %user_id, error = %err, "plugin failed to start");
+                    continue;
+                }
             };
 
             let version = package.manifest.plugin.version.to_string();
@@ -1389,7 +1399,7 @@ impl PluginService {
         }
 
         let host = Arc::clone(&self.host);
-        let package = tokio::task::spawn_blocking(move || host.compile(&dir))
+        let package = crate::telemetry::spawn_blocking(move || host.compile(&dir))
             .await
             .expect("plugin compilation should not panic")
             .map_err(|err| PluginError::Invalid(handle.to_owned(), err))?;

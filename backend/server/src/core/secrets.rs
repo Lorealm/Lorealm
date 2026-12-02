@@ -110,8 +110,8 @@ impl Secrets {
         if dirty {
             write_private(&path, &file)?;
             tracing::info!(
-                "saved generated server secrets to {}; back this file up with the database",
-                path.display()
+                file = %crate::telemetry::redact::path(&path),
+                "saved generated server secrets; back this file up with the database"
             );
         }
 

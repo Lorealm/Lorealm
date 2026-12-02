@@ -63,8 +63,10 @@ use crate::{
         variables::{VariableContext, VariableRegistry},
         weaver::{WeaverHost, WeaverProfile},
     },
+    telemetry::InstrumentStream,
     util::context_eval::{ContextEvalResult, ContextEvaluator, squash_messages},
 };
+use tracing::Instrument;
 
 pub struct ChatService {
     pub(super) storage: Arc<dyn Storage>,
@@ -479,6 +481,12 @@ impl ChatService {
         };
         self.storage.create_conversation(&convo).await?;
         self.storage.put_cast(convo.id, cast).await?;
+        tracing::info!(
+            convo = %convo.id,
+            %user_id,
+            agents = cast.agents.len(),
+            "conversation created"
+        );
         Ok(convo)
     }
 
@@ -662,6 +670,7 @@ impl ChatService {
         self.get_conversation(convo_id, user_id).await?;
 
         self.storage.delete_conversation(convo_id).await?;
+        tracing::info!(convo = %convo_id, %user_id, "conversation deleted");
         Ok(())
     }
 
@@ -883,6 +892,12 @@ impl ChatService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(
+        level = "debug",
+        name = "chat.assemble_context",
+        skip_all,
+        fields(turns = thread.len())
+    )]
     pub(super) async fn assemble_context(
         &self,
         spec: &AgentSpec,
@@ -897,16 +912,26 @@ impl ChatService {
         author_note: &str,
     ) -> Result<Prepared, ChatError> {
         let character = match spec.character {
-            Some((cid, cvid)) => Some(self.characters.load_version(cid, cvid, spec.owner).await?),
+            Some((cid, cvid)) => Some(
+                self.characters
+                    .load_version(cid, cvid, spec.owner)
+                    .instrument(tracing::debug_span!("context.load_character", character = %cid))
+                    .await?,
+            ),
             None => None,
         };
 
         let persona = match spec.persona_id {
-            Some(id) => Some(self.personas.get_persona(id, spec.owner).await?),
+            Some(id) => Some(
+                self.personas
+                    .get_persona(id, spec.owner)
+                    .instrument(tracing::debug_span!("context.load_persona", persona = %id))
+                    .await?,
+            ),
             None => None,
         };
 
-        let template = {
+        let template = async {
             let db = self
                 .storage
                 .get_template_owned(spec.template_id, spec.owner)
@@ -915,12 +940,21 @@ impl ChatService {
                     TargetType::ContextTemplate,
                     spec.template_id,
                 ))?;
-            ContextTemplate::from_db(db)?
-        };
+            Ok::<_, ChatError>(ContextTemplate::from_db(db)?)
+        }
+        .instrument(tracing::debug_span!(
+            "context.load_template",
+            template = %spec.template_id
+        ))
+        .await?;
 
         let counter = self
             .tokenizers
             .load_counter(spec.tokenizer_id, spec.owner)
+            .instrument(tracing::debug_span!(
+                "context.load_tokenizer",
+                tokenizer = %spec.tokenizer_id
+            ))
             .await?;
 
         let tokenizer = Arc::clone(&counter.tokenizer);
@@ -930,21 +964,26 @@ impl ChatService {
             .vocabulary_with(spec.owner, &cast.modules)
             .await;
 
-        let variables = self
-            .variables
-            .snapshot(&VariableContext {
-                character: character.as_ref(),
-                persona: persona.as_ref(),
-                cast: Some(cast),
-                agent: Some(agent),
-            })
-            .housed(weaver::homes_of(cast, agent), &baseline.persistent);
-        let widget_renders = render_widgets(
-            widget_renders,
-            &baseline.persistent,
-            plugins.as_ref(),
-            &variables,
-        );
+        let variables = tracing::debug_span!("context.variables").in_scope(|| {
+            self.variables
+                .snapshot(&VariableContext {
+                    character: character.as_ref(),
+                    persona: persona.as_ref(),
+                    cast: Some(cast),
+                    agent: Some(agent),
+                })
+                .housed(weaver::homes_of(cast, agent), &baseline.persistent)
+        });
+        let widget_renders =
+            tracing::debug_span!("context.render_widgets", widgets = widget_renders.len())
+                .in_scope(|| {
+                    render_widgets(
+                        widget_renders,
+                        &baseline.persistent,
+                        plugins.as_ref(),
+                        &variables,
+                    )
+                });
 
         let sources = match &plugins {
             Some(plugins) => {
@@ -975,7 +1014,12 @@ impl ChatService {
                 actor: Some(weaver::actor_of(agent)),
                 realm: Some(view.clone()),
             };
-            let trace = assemble(&template, &sources, &ctx).await?;
+            let trace = assemble(&template, &sources, &ctx)
+                .instrument(tracing::debug_span!(
+                    "context.resolve",
+                    nodes = template.nodes.len()
+                ))
+                .await?;
             captured = ctx.lorebook_state.lock().await.take();
             trace
         };
@@ -983,6 +1027,7 @@ impl ChatService {
         let profile = self
             .connection
             .get_profile(spec.owner, spec.profile_id)
+            .instrument(tracing::debug_span!("context.load_profile"))
             .await?;
 
         let mut evaluator = ContextEvaluator::builder(counter);
@@ -990,15 +1035,25 @@ impl ChatService {
             evaluator = evaluator.budget(profile.token_budget as u32);
         }
 
+        let evaluate = tracing::debug_span!(
+            "context.evaluate",
+            blocks = trace.len(),
+            budget = profile.token_budget,
+            tokens_kept = tracing::field::Empty,
+            tokens_trimmed = tracing::field::Empty,
+        );
         let ContextEvalResult {
             messages,
             trace,
             usage,
-        } = evaluator.build().evaluate(trace)?;
+        } = evaluate.in_scope(|| evaluator.build().evaluate(trace))?;
+        evaluate.record("tokens_kept", usage.kept.total());
+        evaluate.record("tokens_trimmed", usage.trimmed.total());
 
         let messages = self
             .plugins
             .prompt_build(spec.owner, conversation, messages)
+            .instrument(tracing::debug_span!("context.prompt_build"))
             .await;
 
         Ok(Prepared {
@@ -1084,6 +1139,10 @@ impl ChatService {
         let api_key = connection.api_key;
         let Some(model) = connection.profile.model else {
             return Err(ChatError::Connection("no model".into()));
+        };
+        let label = ModelLabel {
+            provider: connection.profile.provider.clone(),
+            model: model.clone(),
         };
 
         let max_tool_rounds = connection
@@ -1221,10 +1280,10 @@ impl ChatService {
                     .with_variables(policy.variables.clone())
             }) {
                 Ok(tool) => {
-                    tracing::info!("Registering tool: {}", sig.name);
+                    tracing::trace!(tool = %sig.name, "registering tool");
                     registry.register(tool)
                 }
-                Err(e) => tracing::warn!(%owner, "skipping uncompilable user tool: {e}"),
+                Err(e) => tracing::warn!(tool = %sig.name, "skipping uncompilable user tool: {e}"),
             }
         }
 
@@ -1259,6 +1318,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1287,6 +1347,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1317,6 +1378,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1348,6 +1410,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1374,6 +1437,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1399,6 +1463,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1412,6 +1477,7 @@ impl ChatService {
     /// Run one completion to its end and hand back the text.
     ///
     /// Persists nothing, streams nothing to a client, and exposes no tools.
+    #[tracing::instrument(level = "info", name = "chat.complete", skip_all)]
     pub async fn complete(
         &self,
         owner: Snowflake,
@@ -1451,6 +1517,12 @@ impl ChatService {
         Ok(out)
     }
 
+    #[tracing::instrument(
+        level = "info",
+        name = "chat.complete_with_context",
+        skip_all,
+        fields(convo = %conversation_id)
+    )]
     pub async fn complete_with_context(
         &self,
         owner: Snowflake,
@@ -1577,6 +1649,12 @@ fn prompt_role_to_provider_role(role: PromptRole) -> lorealm_providers::Role {
     }
 }
 
+#[derive(Clone)]
+struct ModelLabel {
+    provider: String,
+    model: String,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_inference<P>(
     provider: P,
@@ -1589,6 +1667,7 @@ async fn run_inference<P>(
     effect_sink: EffectSink,
     plugins: Arc<PluginService>,
     owner: Snowflake,
+    label: ModelLabel,
 ) -> Result<Pin<Box<dyn Stream<Item = Result<InferEvent, ChatError>> + Send>>, ChatError>
 where
     P: LlmProvider + 'static,
@@ -1599,20 +1678,51 @@ where
 
     let stream = async_stream::try_stream! {
         for round in 0..max_tool_rounds {
-            let mut upstream = client
+            // Created while polled, so its parent is whatever polls this stream.
+            let span = tracing::info_span!(
+                "llm.round",
+                provider = %label.provider,
+                model = %label.model,
+                round,
+                messages = messages.len(),
+                first_token_ms = tracing::field::Empty,
+                deltas = tracing::field::Empty,
+                tool_calls = tracing::field::Empty,
+                finish = tracing::field::Empty,
+            );
+            let started = std::time::Instant::now();
+            let upstream = client
                 .request()
                 .messages(messages.clone())
                 .common_params(common.clone())
                 .tools(tool_defs.clone())
                 .configure(|p| *p = provider_params.clone())
                 .stream()
+                .instrument(tracing::debug_span!(parent: &span, "llm.connect"))
                 .await
-                .map_err(ChatError::from)?;
+                .map_err(|e| {
+                    let error = crate::telemetry::redact::urls(&e.to_string()).into_owned();
+                    tracing::warn!(parent: &span, %error, "model request failed");
+                    ChatError::from(e)
+                })?;
+            let mut upstream = upstream.instrument_stream(span.clone());
 
             let mut acc = BlockAccumulator::default();
+            let mut deltas = 0u32;
 
             while let Some(delta) = upstream.next().await {
-                let delta = delta.map_err(ChatError::from)?;
+                let delta = delta.map_err(|e| {
+                    let error = crate::telemetry::redact::urls(&e.to_string()).into_owned();
+                    tracing::warn!(parent: &span, %error, "model stream failed");
+                    ChatError::from(e)
+                })?;
+                if deltas == 0 {
+                    span.record("first_token_ms", started.elapsed().as_millis() as u64);
+                }
+                deltas += 1;
+                if let Some(reason) = &delta.finish_reason {
+                    span.record("finish", reason.as_str());
+                }
                 if !delta.reasoning.is_empty() {
                     yield InferEvent::Reasoning(delta.reasoning.clone());
                 }
@@ -1633,6 +1743,9 @@ where
                 })
                 .collect();
 
+            span.record("deltas", deltas);
+            span.record("tool_calls", uses.len());
+            drop(upstream);
             if uses.is_empty() {
                 break;
             }
@@ -1646,14 +1759,26 @@ where
             let mut results = Vec::new();
             for (id, name, input) in uses {
                 let t0 = tokio::time::Instant::now();
-                let (input, result) = match plugins.tool_call(owner, &name, input.clone()).await {
-                    Ok(input) => {
-                        let result = registry.call(&name, input.clone()).await;
-                        (input, result.map_err(|e| e.to_string()))
-                    }
-                    Err(refusal) => (input, Err(refusal.to_string())),
-                };
-                let result = plugins.tool_result(owner, &name, &input, result).await;
+                let tool_span = tracing::debug_span!(
+                    parent: &span,
+                    "tool.call",
+                    tool = %name,
+                    is_error = tracing::field::Empty,
+                );
+                let (input, result) = async {
+                    let (input, result) = match plugins.tool_call(owner, &name, input.clone()).await {
+                        Ok(input) => {
+                            let result = registry.call(&name, input.clone()).await;
+                            (input, result.map_err(|e| e.to_string()))
+                        }
+                        Err(refusal) => (input, Err(refusal.to_string())),
+                    };
+                    let result = plugins.tool_result(owner, &name, &input, result).await;
+                    (input, result)
+                }
+                .instrument(tool_span.clone())
+                .await;
+                tool_span.record("is_error", result.is_err());
                 let (block, output, is_error) = match result {
                         Ok(value) => (
                             ContentBlock::ToolResult { tool_use_id: id.clone(), content: value.to_string(), is_error: false },
@@ -1779,6 +1904,10 @@ mod tests {
             Default::default(),
             Arc::clone(&h.plugins),
             h.user,
+            ModelLabel {
+                provider: "anthropic".into(),
+                model: "test".into(),
+            },
         )
         .await
         .unwrap();

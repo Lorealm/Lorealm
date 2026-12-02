@@ -118,6 +118,7 @@ impl WeaverHost {
     /// Run one body to completion off the async runtime.
     ///
     /// Always evaluates on a blocking thread.
+    #[tracing::instrument(level = "debug", name = "weaver.eval", skip_all)]
     pub async fn evaluate<E: Evaluable>(&self, body: E) -> Result<Outcome, WeaverError> {
         let baseline = self.pool.lock().unwrap().clone();
         let (stop, watcher) = cancellation_flag(self.cancel.clone());
@@ -126,7 +127,7 @@ impl WeaverHost {
         let registry = Arc::clone(&self.registry);
         let limits = self.limits.clone();
         let evaluated =
-            tokio::task::spawn_blocking(move || body.eval(&mut ctx, &registry, &limits, stop))
+            crate::telemetry::spawn_blocking(move || body.eval(&mut ctx, &registry, &limits, stop))
                 .await;
 
         if let Some(watcher) = watcher {

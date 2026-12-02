@@ -944,3 +944,117 @@ async fn defaults_reach_conditions_actions_and_commands() {
         Some(&weaver_lang::Value::String("Me".into()))
     );
 }
+
+/// A span's name, with the names of its ancestors, nearest first.
+type SpanPath = (String, Vec<String>);
+
+thread_local! {
+    /// Spans opened on this thread, while [`record_spans`] is on.
+    static RECORDED: std::cell::RefCell<Option<Vec<SpanPath>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Records the spans opened on threads that called [`record_spans`].
+struct SpanTree;
+
+impl<S> tracing_subscriber::Layer<S> for SpanTree
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        _: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        RECORDED.with_borrow_mut(|recorded| {
+            if let Some(recorded) = recorded {
+                let span = ctx.span(id).expect("span exists");
+                let ancestors = span.scope().skip(1).map(|s| s.name().to_owned()).collect();
+                recorded.push((span.name().to_owned(), ancestors));
+            }
+        });
+    }
+}
+
+/// Starts recording the spans this thread opens.
+fn record_spans() {
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        tracing_subscriber::registry()
+            .with(SpanTree)
+            .try_init()
+            .expect("no other global subscriber in tests");
+    });
+    RECORDED.with_borrow_mut(|recorded| *recorded = Some(Vec::new()));
+}
+
+fn recorded_spans() -> Vec<SpanPath> {
+    RECORDED.with_borrow_mut(|recorded| recorded.take().unwrap_or_default())
+}
+
+#[tokio::test]
+async fn a_turns_spans_stay_under_the_request_that_started_it() {
+    use tracing::Instrument;
+
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("Hello.").await).await;
+
+    let sayuri = h.character(h.user, "Sayuri").await;
+    let mut character = h.store.get_character(sayuri).await.unwrap().unwrap();
+    let greeting = h.snow.generate();
+
+    character.definition.greetings.push(Greeting {
+        id: greeting,
+        order: 0,
+        text: "Hi.".into(),
+    });
+    h.store
+        .save_character(&character, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
+    let convo = h
+        .chat
+        .start_with_character(h.user, sayuri, None, greeting, String::new())
+        .await
+        .unwrap()
+        .metadata
+        .id;
+
+    record_spans();
+    // Callsites registered before the subscriber was installed.
+    tracing::callsite::rebuild_interest_cache();
+
+    // The stream is built inside the request, then polled outside it, as an
+    // SSE body is.
+    let request: TurnRequest = serde_json::from_value(json!({ "content": "Hello?" })).unwrap();
+    let mut stream = h
+        .chat
+        .turn(convo, h.user, request)
+        .instrument(tracing::info_span!("http"))
+        .await
+        .unwrap();
+
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+
+    let spans = recorded_spans();
+    let ancestors_of = |name: &str| {
+        spans
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no `{name}` span in {spans:?}"))
+            .1
+            .clone()
+    };
+
+    assert_eq!(ancestors_of("chat.turn"), ["http"]);
+    assert_eq!(ancestors_of("llm.round"), ["chat.turn", "http"]);
+    assert!(ancestors_of("chat.assemble_context").contains(&"chat.turn".to_owned()));
+    assert_eq!(
+        ancestors_of("context.source")[..2],
+        ["context.resolve", "chat.assemble_context"]
+    );
+}

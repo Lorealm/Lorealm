@@ -140,7 +140,7 @@ impl Indexes {
                     }
                 }
                 Err(reason) => {
-                    tracing::warn!(index = %url, %reason, "couldn't read a plugin index");
+                    tracing::warn!(index = %crate::telemetry::redact::url(url), %reason, "couldn't read a plugin index");
                     unavailable.push(url.clone());
                 }
             }

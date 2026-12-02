@@ -90,6 +90,7 @@ impl ChatService {
             .with_homes(homes)
     }
 
+    #[tracing::instrument(level = "debug", name = "chat.cast_variables", skip_all)]
     pub(crate) async fn cast_variables(&self, owner: Snowflake, cast: &RealmCast) -> CastVariables {
         let mut agents = HashMap::with_capacity(cast.agents.len());
 

@@ -8,6 +8,7 @@ license = "MIT"
 lorealm_plugin_manifest = { path = "../plugin_manifest" }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
+tracing = { workspace = true }
 bytes = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

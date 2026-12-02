@@ -25,6 +25,7 @@ use crate::{
         chat::{ActionSpec, DisplayCast, ExportedChat, FullConversation, NextTurn, TurnRequest},
         state::{ReconstructedState, StatePool},
     },
+    telemetry::InstrumentStream,
 };
 
 pub async fn list_conversations(
@@ -267,7 +268,8 @@ pub async fn turn(
         .turn(conversation_id, session.user_id, request)
         .await?;
 
-    Ok(Sse::new(events.map(sse_event)).keep_alive(KeepAlive::default()))
+    let events = events.map(sse_event).in_current_span_stream();
+    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
 }
 
 pub async fn cancel_turn(

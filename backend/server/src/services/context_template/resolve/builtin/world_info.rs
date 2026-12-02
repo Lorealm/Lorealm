@@ -7,7 +7,8 @@ use context_weaver::{
 };
 use kitoken::Kitoken;
 use lorealm_plugins::LorebookEntry;
-use lorealm_storage::models::{ActivationState, Snowflake};
+use lorealm_storage::models::{ActivationState, Lorebook, Snowflake};
+use tracing::Instrument;
 use weaver_lang::Value as WeaverValue;
 
 use crate::{
@@ -172,41 +173,29 @@ impl ContextSource for WorldInfoResolver {
 }
 
 impl WorldInfoResolver {
+    #[tracing::instrument(
+        level = "debug",
+        name = "lorebook.pipeline",
+        skip_all,
+        fields(books = tracing::field::Empty, activated = tracing::field::Empty)
+    )]
     async fn run_pipeline(
         &self,
         ctx: &ResolveContext<'_>,
     ) -> Result<(Vec<AssembledBlock>, Option<CapturedState>), ContextError> {
-        let mut lorebooks = match ctx.lorebook_ids {
-            Some(ids) => self.state.get_lorebooks_by_ids(ctx.user_id, ids).await?,
-            None => self
-                .state
-                .get_active_lorebooks(ctx.user_id)
-                .await?
-                .unwrap_or_default(),
-        };
-
-        // The character's own lorebooks join whatever is active, once each.
-        if let Some(character) = ctx.character {
-            let missing: Vec<Snowflake> = character
-                .lorebook_ids
-                .iter()
-                .copied()
-                .filter(|id| !lorebooks.iter().any(|b| b.id == *id))
-                .collect();
-            if !missing.is_empty() {
-                lorebooks.extend(
-                    self.state
-                        .get_lorebooks_by_ids(ctx.user_id, &missing)
-                        .await?,
-                );
-            }
-        }
+        let lorebooks = self
+            .load_lorebooks(ctx)
+            .instrument(tracing::debug_span!("lorebook.load"))
+            .await?;
+        tracing::Span::current().record("books", lorebooks.len());
 
         // Init with the first book, stack the rest. No active books -> every slot empty.
         let mut iter = lorebooks.into_iter();
         let Some(first) = iter.next() else {
             return Ok((Vec::new(), None));
         };
+
+        let setup = tracing::debug_span!("lorebook.setup").entered();
 
         let tokenizer = WeaverTokenizer {
             inner: Arc::clone(ctx.tokenizer),
@@ -286,9 +275,14 @@ impl WorldInfoResolver {
             }
         }
 
-        let cw_messages = convert_messages(ctx.messages);
-        let blocks = weaver.assemble(&cw_messages)?;
+        drop(setup);
 
+        let cw_messages = convert_messages(ctx.messages);
+        let blocks = tracing::debug_span!("lorebook.activate", messages = cw_messages.len())
+            .in_scope(|| weaver.assemble(&cw_messages))?;
+        tracing::Span::current().record("activated", blocks.len());
+
+        let _export = tracing::debug_span!("lorebook.export").entered();
         let exported = weaver.export_persistent();
         let output_pool = to_state_pool(&exported)?;
         let mut persistent = self.state.diff(&input, &output_pool);
@@ -309,6 +303,40 @@ impl WorldInfoResolver {
         };
 
         Ok((blocks, Some(captured)))
+    }
+
+    /// The lorebooks in play: the active ones, plus the character's own.
+    async fn load_lorebooks(
+        &self,
+        ctx: &ResolveContext<'_>,
+    ) -> Result<Vec<Lorebook>, ContextError> {
+        let mut lorebooks = match ctx.lorebook_ids {
+            Some(ids) => self.state.get_lorebooks_by_ids(ctx.user_id, ids).await?,
+            None => self
+                .state
+                .get_active_lorebooks(ctx.user_id)
+                .await?
+                .unwrap_or_default(),
+        };
+
+        // The character's own lorebooks join whatever is active, once each.
+        if let Some(character) = ctx.character {
+            let missing: Vec<Snowflake> = character
+                .lorebook_ids
+                .iter()
+                .copied()
+                .filter(|id| !lorebooks.iter().any(|b| b.id == *id))
+                .collect();
+            if !missing.is_empty() {
+                lorebooks.extend(
+                    self.state
+                        .get_lorebooks_by_ids(ctx.user_id, &missing)
+                        .await?,
+                );
+            }
+        }
+
+        Ok(lorebooks)
     }
 }
 

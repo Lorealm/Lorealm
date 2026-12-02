@@ -12,6 +12,7 @@ use lorealm_storage::models::{
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::{
     errors::{ChatError, RealmError, TargetType},
@@ -33,6 +34,7 @@ use crate::{
         tools::{EmittedEvent, EventSink, RealmVariables, ToolPolicy, builtin_tool},
         variables::Variables,
     },
+    telemetry::{self, InstrumentStream},
     util::context_eval::UsageReport,
 };
 
@@ -46,6 +48,16 @@ enum Relationship {
     Sibling(ConversationMessage),
     /// An extension/contiuniation of this message
     Continuation(ConversationMessage),
+}
+
+impl Relationship {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Child(_) => "child",
+            Self::Sibling(_) => "sibling",
+            Self::Continuation(_) => "continuation",
+        }
+    }
 }
 
 /// A message produced by a turn. Derived from [`ActiveTurn`].
@@ -128,6 +140,14 @@ impl ChatService {
         let cast = self.cast_of(convo_id).await?;
         let (cancel, guard) = self.begin_cancel(convo_id);
         let service = Arc::clone(self);
+        let span = tracing::info_span!(
+            "chat.turn",
+            convo = %convo_id,
+            place = tracing::field::Empty,
+            agent_kind = tracing::field::Empty,
+            character = tracing::field::Empty,
+            outcome = tracing::field::Empty,
+        );
 
         let stream = async_stream::try_stream! {
             let _guard = guard; // the stream owns the cancellation slot
@@ -158,6 +178,7 @@ impl ChatService {
                 (false, None) => Relationship::Child(leaf),
             };
 
+            tracing::Span::current().record("place", place.kind());
             let stem = service.path_to(convo.id, &place).await?;
             let before = match &place {
                 Relationship::Continuation(_) => &stem[..stem.len() - 1],
@@ -185,6 +206,11 @@ impl ChatService {
 
             // A player being up, or nobody, leaves nothing to run.
             if let Some(agent) = acting_agent.filter(|a| a.kind != AgentKind::Player) {
+                let span = tracing::Span::current();
+                span.record("agent_kind", tracing::field::debug(&agent.kind));
+                if let Some(character) = agent.character_id {
+                    span.record("character", tracing::field::display(character));
+                }
                 service.announce_turn_start(&convo, &agent);
 
                 yield ChatStreamEvent::TurnStarted {
@@ -221,12 +247,19 @@ impl ChatService {
                         )
                         .await?;
 
+                    let started = std::time::Instant::now();
+                    let mut first_delta = None;
+                    let (mut deltas, mut chars) = (0usize, 0usize);
+                    let mut cancelled = false;
                     loop {
                         // NOTE: `biased;` means `tokio::select!` checks branches in branches in the order
                         // they were created. This guarantees cancellation always wins.
                         let next = tokio::select! {
                             biased;
-                            _ = cancel.cancelled() => None,
+                            _ = cancel.cancelled() => {
+                                cancelled = true;
+                                None
+                            }
                             next = open.stream.next() => next,
                         };
 
@@ -234,6 +267,9 @@ impl ChatService {
                         // `?` aborts the stream
                         match event? {
                             InferEvent::Text(delta) => {
+                                first_delta.get_or_insert_with(|| started.elapsed());
+                                deltas += 1;
+                                chars += delta.len();
                                 let emitted = open.filter.push(&delta);
                                 if !emitted.is_empty() {
                                     open.acc.text(&emitted);
@@ -260,6 +296,18 @@ impl ChatService {
                         }
                     }
 
+                    tracing::debug!(
+                        cancelled,
+                        deltas,
+                        bytes = chars,
+                        first_delta_ms = first_delta.map(|d| d.as_millis() as u64),
+                        stream_ms = started.elapsed().as_millis() as u64,
+                        "model stream ended"
+                    );
+                    if cancelled {
+                        tracing::Span::current().record("outcome", "cancelled");
+                    }
+
                     let tail = open.filter.finalize();
                     if !tail.is_empty() {
                         open.acc.text(&tail);
@@ -284,9 +332,16 @@ impl ChatService {
                     let plugins = Arc::clone(&service.plugins);
                     let (owner, convo_id) = (convo.user_id, convo.id);
                     let (msg_id, msg_content) = (message.id, message.content.clone());
-                    tokio::spawn(async move {
-                        plugins.after_generate(owner, convo_id, msg_id, msg_content).await;
-                    });
+                    tokio::spawn(
+                        async move {
+                            plugins.after_generate(owner, convo_id, msg_id, msg_content).await;
+                        }
+                        .instrument(telemetry::detached(tracing::debug_span!(
+                            parent: None,
+                            "plugins.after_generate",
+                            convo = %convo_id,
+                        ))),
+                    );
                 }
 
                 yield ChatStreamEvent::Message { message };
@@ -303,10 +358,11 @@ impl ChatService {
             yield ChatStreamEvent::Done { next: service.whose_turn(convo.id, &cast).await? };
         };
 
-        Ok(Box::pin(stream))
+        Ok(Box::pin(stream.instrument_stream(span)))
     }
 
     /// Whose turn it is at the active leaf.
+    #[tracing::instrument(level = "debug", name = "chat.whose_turn", skip_all)]
     pub(super) async fn whose_turn(
         &self,
         convo_id: Snowflake,
@@ -343,6 +399,7 @@ impl ChatService {
     /// - [`Relationship::Child`] => returns itself
     /// - [`Relationship::Sibling`] => returns its parent
     /// - [`Relationship::Continuation`] => returns itself
+    #[tracing::instrument(level = "debug", name = "chat.path_to", skip_all)]
     async fn path_to(
         &self,
         convo_id: Snowflake,
@@ -364,10 +421,15 @@ impl ChatService {
     fn announce_turn_start(&self, convo: &Conversation, agent: &RealmAgent) {
         let plugins = Arc::clone(&self.plugins);
         let (user_id, convo_id, handle) = (convo.user_id, convo.id, agent.handle.clone());
-        tokio::spawn(async move { plugins.turn_start(user_id, convo_id, handle).await });
+        let span = tracing::debug_span!(parent: None, "plugins.turn_start", convo = %convo_id);
+        tokio::spawn(
+            async move { plugins.turn_start(user_id, convo_id, handle).await }
+                .instrument(telemetry::detached(span)),
+        );
     }
 
     /// A player says something, triggers a bound tool, or both.
+    #[tracing::instrument(level = "debug", name = "chat.player_turn", skip_all)]
     async fn player_turn(
         &self,
         convo: &Conversation,
@@ -500,6 +562,7 @@ impl ChatService {
     }
 
     /// A script agent's turn: its body runs over the world and says nothing.
+    #[tracing::instrument(level = "debug", name = "chat.script_turn", skip_all)]
     async fn script_turn(
         &self,
         agent: RealmAgent,
@@ -536,6 +599,12 @@ impl ChatService {
 
     /// Assemble what `agent` perceives and start the model on it.
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(
+        level = "debug",
+        name = "chat.open_model_turn",
+        skip_all,
+        fields(messages = path.len())
+    )]
     async fn open_model_turn(
         &self,
         convo: &Conversation,
@@ -681,6 +750,7 @@ impl ChatService {
     }
 
     /// Turn a finished model stream into the turn it produced.
+    #[tracing::instrument(level = "debug", name = "chat.close_model_turn", skip_all)]
     async fn close_model_turn(
         &self,
         convo: &Conversation,
@@ -760,6 +830,7 @@ impl ChatService {
 
     /// Commit a turn message to the conversation. `before` is the world the
     /// turn started from; who observed it is decided by the world it left.
+    #[tracing::instrument(level = "debug", name = "chat.commit", skip_all)]
     async fn commit(
         &self,
         convo: &Conversation,
@@ -833,11 +904,15 @@ impl ChatService {
         let plugins = Arc::clone(&self.plugins);
         let (user_id, convo_id, handle) = (convo.user_id, convo.id, agent.handle);
         let (message_id, said) = (message.id, message.content.clone());
-        tokio::spawn(async move {
-            plugins
-                .turn_end(user_id, convo_id, handle, message_id, said)
-                .await;
-        });
+        let span = tracing::debug_span!(parent: None, "plugins.turn_end", convo = %convo_id);
+        tokio::spawn(
+            async move {
+                plugins
+                    .turn_end(user_id, convo_id, handle, message_id, said)
+                    .await;
+            }
+            .instrument(telemetry::detached(span)),
+        );
 
         Ok(message)
     }

@@ -119,7 +119,7 @@ impl WeaverCommand for SearchAttachmentsCommand {
             }
         };
 
-        tracing::info!("The model searched attachments for: {needles:?}");
+        tracing::debug!(keywords = needles.len(), "model searched attachments");
         let hits: Vec<&AttachmentSpec> = self
             .catalog
             .iter()
@@ -218,7 +218,7 @@ impl WeaverCommand for AttachCommand {
             }
         };
 
-        tracing::info!("The model attached: {}", spec.id);
+        tracing::debug!(attachment = %spec.id, "model attached a widget");
         self.sink.lock().unwrap().push(WidgetInstance {
             widget_id: spec.id.clone(),
             props,

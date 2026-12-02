@@ -68,6 +68,16 @@ pub enum BackendConfig {
     },
 }
 
+impl BackendConfig {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Postgres { .. } => "postgres",
+            Self::Sqlite { .. } => "sqlite",
+            Self::Memory { .. } => "memory",
+        }
+    }
+}
+
 impl StorageConfig {
     /// Create a default config for single-user local deployment
     ///

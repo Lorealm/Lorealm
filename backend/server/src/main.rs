@@ -8,14 +8,15 @@ use std::{
 use anyhow::Context;
 use axum::{
     Router,
-    http::{HeaderValue, header},
+    http::{HeaderName, HeaderValue, header},
 };
 use tokio_util::sync::CancellationToken;
 use tower_http::{
+    request_id::{PropagateRequestIdLayer, SetRequestIdLayer},
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
+    trace::TraceLayer,
 };
-use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
     config::{HostingConfig, TaskConfig},
@@ -33,6 +34,7 @@ mod middleware;
 mod routes;
 mod services;
 mod setup;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod util;
@@ -41,19 +43,7 @@ mod util;
 async fn main() -> anyhow::Result<()> {
     let _ = dotenv::dotenv();
 
-    tracing_subscriber::registry()
-        .with(fmt::layer())
-        .with(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info"))
-                .add_directive("sqlx=warn".parse().unwrap())
-                .add_directive("h2=warn".parse().unwrap())
-                .add_directive("hyper_util=warn".parse().unwrap())
-                .add_directive("reqwest=warn".parse().unwrap())
-                .add_directive("wasmtime=warn".parse().unwrap())
-                .add_directive("cranelift=warn".parse().unwrap()),
-        )
-        .init();
+    let _telemetry = telemetry::init();
 
     let state = Arc::new(AppState::new().await?);
 
@@ -68,10 +58,24 @@ async fn main() -> anyhow::Result<()> {
     let session_state =
         SessionMiddlewareState::new(session_service, state.secret(), cfg_host.cookie_secure);
 
-    let app = Router::new().nest(
-        "/api/v1",
-        routes::api_routes(Arc::clone(&state), session_state).await,
-    );
+    let request_id = HeaderName::from_static(telemetry::REQUEST_ID_HEADER);
+    let app = Router::new()
+        .nest(
+            "/api/v1",
+            routes::api_routes(Arc::clone(&state), session_state).await,
+        )
+        .layer(PropagateRequestIdLayer::new(request_id.clone()))
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(telemetry::HttpSpan)
+                .on_request(())
+                .on_response(telemetry::on_response())
+                .on_failure(telemetry::on_failure()),
+        )
+        .layer(SetRequestIdLayer::new(
+            request_id,
+            telemetry::CountingRequestId,
+        ));
 
     let cleanup = state
         .services()
@@ -94,7 +98,7 @@ async fn main() -> anyhow::Result<()> {
                 std::env::current_dir().unwrap()
             )
         })?;
-        tracing::debug!("serving frontend from {}", dir.display());
+        tracing::debug!(dir = %telemetry::redact::path(&dir), "serving frontend");
 
         let assets = Router::new()
             .fallback_service(ServeDir::new(dir.join("assets")))

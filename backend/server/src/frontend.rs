@@ -21,8 +21,8 @@ pub async fn ensure_frontend(dir: &Path) -> anyhow::Result<()> {
     }
 
     tracing::info!(
-        "downloading the web UI for v{version} into {}",
-        dir.display()
+        dir = %crate::telemetry::redact::path(dir),
+        "downloading the web UI for v{version}"
     );
     install(&format!("{RELEASES}/v{version}"), dir, version).await
 }

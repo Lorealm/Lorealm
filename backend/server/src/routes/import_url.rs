@@ -121,7 +121,11 @@ async fn download(hosts: Vec<String>, url: &str, limit_mb: usize) -> Result<Vec<
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| {
-            tracing::info!(url, error = %e, "import download failed");
+            tracing::info!(
+                url = %crate::telemetry::redact::url(url),
+                error = %e.without_url(),
+                "import download failed"
+            );
             failed()
         })?;
     let limit = limit_mb << 20;

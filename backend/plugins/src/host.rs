@@ -438,6 +438,12 @@ impl lorealm::plugin::host::Host for PluginState {
         self.services.settings().await
     }
 
+    #[tracing::instrument(
+        level = "debug",
+        name = "plugin.http_fetch",
+        skip_all,
+        fields(host = url::Url::parse(&request.url).ok().and_then(|u| u.host_str().map(str::to_owned)))
+    )]
     async fn http_fetch(&mut self, request: HttpRequest) -> Result<HttpResponse, String> {
         self.require("net:fetch")?;
         if !allowed(&self.hosts, &request.url) {
@@ -461,6 +467,7 @@ impl lorealm::plugin::host::Host for PluginState {
         self.services.messages(conversation, range).await
     }
 
+    #[tracing::instrument(level = "debug", name = "plugin.generate", skip_all)]
     async fn generate(
         &mut self,
         messages: Vec<Message>,
@@ -552,6 +559,7 @@ impl PluginHost {
     }
 
     /// Reads `manifest.toml` from `dir` and compiles the backend component.
+    #[tracing::instrument(level = "debug", name = "plugin.compile", skip_all)]
     pub fn compile(&self, dir: &Path) -> Result<PluginPackage, PluginError> {
         let manifest = Manifest::from_dir(dir)?;
         check_api(&manifest)?;
@@ -564,6 +572,7 @@ impl PluginHost {
 
     /// Mounts `package` and calls its `init`. The plugin is granted the
     /// permissions its manifest declares.
+    #[tracing::instrument(level = "debug", name = "plugin.instantiate", skip_all)]
     pub async fn instantiate(
         &self,
         package: &PluginPackage,
@@ -966,6 +975,12 @@ impl LoadedPlugin {
         std::mem::take(&mut self.store.data_mut().emitted)
     }
 
+    #[tracing::instrument(
+        level = "debug",
+        name = "plugin.hook",
+        skip_all,
+        fields(hook = hook_name(&event), waited_ms = tracing::field::Empty)
+    )]
     async fn handle(&mut self, event: Event) -> Result<Response, PluginError> {
         self.store.set_epoch_deadline(self.deadline);
         let state = self.store.data_mut();
@@ -979,11 +994,38 @@ impl LoadedPlugin {
             Err(err) => Err(err.into()),
         };
         let result = out_of_memory(&mut self.store, result);
+        // Time spent in host calls (fetches, generations), not in the plugin.
+        tracing::Span::current().record("waited_ms", self.store.data().waited.as_millis() as u64);
         flush_logs(&mut self.store, result.as_ref().err()).await;
         if result.is_err() {
             self.store.data_mut().emitted.clear();
         }
         result
+    }
+}
+
+/// The hook an event runs, for spans.
+fn hook_name(event: &Event) -> &'static str {
+    match event {
+        Event::PromptBuild(_) => "prompt-build",
+        Event::LorebookActivate(_) => "lorebook-activate",
+        Event::Source(_) => "source",
+        Event::Function(_) => "function",
+        Event::Frontend(_) => "frontend",
+        Event::Import(_) => "import",
+        Event::AfterGenerate(_) => "after-generate",
+        Event::MessageFinalize(_) => "message-finalize",
+        Event::UserMessage(_) => "user-message",
+        Event::TurnStart(_) => "turn-start",
+        Event::TurnEnd(_) => "turn-end",
+        Event::ToolCall(_) => "tool-call",
+        Event::ToolResult(_) => "tool-result",
+        Event::Command(_) => "command",
+        Event::Processor(_) => "processor",
+        Event::Custom(_) => "custom",
+        Event::Upgrade(_) => "upgrade",
+        Event::SettingsChanged => "settings-changed",
+        Event::Shutdown => "shutdown",
     }
 }
 

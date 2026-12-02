@@ -159,7 +159,7 @@ impl Tool for CompiledUserTool {
 
         let body = Arc::clone(&self.body);
         let registry = Arc::clone(&self.registry);
-        let evaluated = tokio::task::spawn_blocking(move || {
+        let evaluated = crate::telemetry::spawn_blocking(move || {
             let mut ctx = ctx;
             body.evaluate_value(&mut ctx, &registry)
         })
