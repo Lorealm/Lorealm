@@ -6,17 +6,15 @@ use lorealm_storage::{BackendConfig, CacheConfig, StorageConfig};
 use serde_json::json;
 
 use crate::{
-    config::{HostingConfig, UserConfig},
+    config::{HostingConfig, MinMax, UserConfig},
     core::AppState,
     util::scaffold_user,
 };
 
-struct AdvancedStorageSetup;
-
 enum StorageSetup {
     Local,
     Hosted,
-    Advanced(AdvancedStorageSetup),
+    Advanced,
 }
 
 pub async fn run_storage_setup(state: &Arc<AppState>) -> anyhow::Result<()> {
@@ -35,11 +33,16 @@ pub async fn run_storage_setup(state: &Arc<AppState>) -> anyhow::Result<()> {
     {
         0 => StorageSetup::Local,
         1 => StorageSetup::Hosted,
-        _ => StorageSetup::Advanced(AdvancedStorageSetup),
+        _ => StorageSetup::Advanced,
     };
 
     let config = match backend {
-        StorageSetup::Local => lorealm_storage::StorageConfig::local_default(),
+        StorageSetup::Local => {
+            state
+                .config()
+                .patch_by_key("users", json!({ "password_length": { "min": 1 } }))?;
+            lorealm_storage::StorageConfig::local_default()
+        }
         StorageSetup::Hosted => {
             let conn_string: String = Input::with_theme(&theme)
                 .with_prompt("Postgres connection string")
@@ -96,12 +99,135 @@ pub async fn run_storage_setup(state: &Arc<AppState>) -> anyhow::Result<()> {
                 cache,
             }
         }
-        StorageSetup::Advanced(_advanced_storage_setup) => {
-            lorealm_storage::StorageConfig::server_default()
+        StorageSetup::Advanced => {
+            let users = prompt_user_config(&theme, state.config().get::<UserConfig>())?;
+            state.config().patch_by_key("users", json!(users))?;
+            prompt_storage_config(&theme)?
         }
     };
 
     apply_storage(state, config).await
+}
+
+fn prompt_storage_config(theme: &ColorfulTheme) -> anyhow::Result<StorageConfig> {
+    let postgres = Select::with_theme(theme)
+        .with_prompt("Database")
+        .items(["SQLite (single file)", "Postgres"])
+        .default(0)
+        .interact()?
+        == 1;
+
+    let backend = if postgres {
+        BackendConfig::Postgres {
+            connection_string: Some(
+                Input::with_theme(theme)
+                    .with_prompt("Postgres connection string")
+                    .default("postgresql://localhost/lorealm".to_string())
+                    .interact_text()?,
+            ),
+            max_connections: Input::with_theme(theme)
+                .with_prompt("Max database connections")
+                .default(10)
+                .interact_text()?,
+            create_automatically: Confirm::with_theme(theme)
+                .with_prompt("Create Postgres database automatically?")
+                .default(true)
+                .interact()?,
+        }
+    } else {
+        BackendConfig::Sqlite {
+            path: PathBuf::from(
+                Input::<String>::with_theme(theme)
+                    .with_prompt("SQLite database file")
+                    .default("data/lorealm.db".to_string())
+                    .interact_text()?,
+            ),
+            max_connections: Input::with_theme(theme)
+                .with_prompt("Max database connections")
+                .default(5)
+                .interact_text()?,
+            create_automatically: Confirm::with_theme(theme)
+                .with_prompt("Create SQLite database file automatically?")
+                .default(true)
+                .interact()?,
+        }
+    };
+
+    let data_dir: String = Input::with_theme(theme)
+        .with_prompt("Data directory (for file blobs)")
+        .default("data".to_string())
+        .interact_text()?;
+
+    let cache = if Confirm::with_theme(theme)
+        .with_prompt("Configure Cache? (Redis)")
+        .default(false)
+        .interact()?
+    {
+        let defaults = CacheConfig::default();
+        Some(CacheConfig {
+            redis_url: Input::with_theme(theme)
+                .with_prompt("Redis connection string")
+                .default(defaults.redis_url)
+                .interact_text()?,
+            ttl_seconds: Input::with_theme(theme)
+                .with_prompt("Cache TTL (seconds)")
+                .default(defaults.ttl_seconds)
+                .interact_text()?,
+            key_prefix: Input::with_theme(theme)
+                .with_prompt("Redis key prefix")
+                .default(defaults.key_prefix)
+                .interact_text()?,
+        })
+    } else {
+        None
+    };
+
+    Ok(StorageConfig {
+        backends: vec![backend],
+        data_directory: PathBuf::from(data_dir),
+        require_postgres_fallback: postgres,
+        cache,
+    })
+}
+
+fn prompt_user_config(theme: &ColorfulTheme, current: UserConfig) -> anyhow::Result<UserConfig> {
+    Ok(UserConfig {
+        password_length: prompt_min_max(theme, "Password length", current.password_length)?,
+        username_length: prompt_min_max(theme, "Username length", current.username_length)?,
+        disable_register: !Confirm::with_theme(theme)
+            .with_prompt("Let anyone register without an invite?")
+            .default(!current.disable_register)
+            .interact()?,
+        ..current
+    })
+}
+
+fn prompt_min_max(theme: &ColorfulTheme, label: &str, current: MinMax) -> anyhow::Result<MinMax> {
+    let min: usize = Input::with_theme(theme)
+        .with_prompt(format!("{label}: minimum"))
+        .default(current.min)
+        .validate_with(|v: &usize| {
+            if *v >= 1 {
+                Ok(())
+            } else {
+                Err("Must be at least 1")
+            }
+        })
+        .interact_text()?;
+
+    let max: usize = Input::with_theme(theme)
+        .with_prompt(format!("{label}: maximum"))
+        .default(current.max.max(min))
+        .validate_with(|v: &usize| {
+            if *v >= min {
+                Ok(())
+            } else {
+                Err("Must not be below the minimum")
+            }
+        })
+        .interact_text()?;
+
+    Ok(MinMax { min, max })
 }
 
 async fn apply_storage(state: &Arc<AppState>, config: StorageConfig) -> anyhow::Result<()> {
