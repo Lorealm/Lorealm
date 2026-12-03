@@ -92,6 +92,24 @@ impl SqliteStorage {
         PathBuf::from("data").join("lorealm.db")
     }
 
+    /// Write a consistent snapshot of the database at `src` to `dest`.
+    pub async fn snapshot(src: &Path, dest: &Path) -> Result<(), StorageError> {
+        use sqlx::Connection;
+
+        let options = SqliteConnectOptions::new().filename(src).read_only(true);
+        let mut conn = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .map_err(|e| StorageError::ConnectionError(e.to_string()))?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(dest.to_string_lossy())
+            .execute(&mut conn)
+            .await
+            .map_err(|e| StorageError::Database(format!("snapshot failed: {e}")))?;
+        conn.close()
+            .await
+            .map_err(|e| StorageError::ConnectionError(e.to_string()))
+    }
+
     pub async fn migrate(&self) -> Result<(), StorageError> {
         tracing::info!("Running sqlite migrations");
         sqlx::migrate!("src/migrations/sqlite")

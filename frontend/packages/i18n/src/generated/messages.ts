@@ -3282,6 +3282,20 @@ export type Messages = {
 			redisUrl: string;
 			/** Key prefix */
 			keyPrefix: string;
+			/** Backups */
+			backups: string;
+			/** Back up now */
+			backupNow: string;
+			/** Backing up… */
+			backingUp: string;
+			/** Saves a copy of the server to the backups folder in the data directory. Backups are automatically made before every update. Postgres databases are not included. */
+			backupHint: string;
+			/** Saved as {name}. */
+			backupDone: (args: { name: string }) => string;
+			/** Update backups to keep */
+			maxBackups: string;
+			/** The oldest is deleted when a new one is made. Manual backups are always kept. 0 keeps all. */
+			maxBackupsHint: string;
 		};
 	};
 	shell: {

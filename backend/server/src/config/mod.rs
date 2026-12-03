@@ -135,6 +135,10 @@ impl ConfigProvider {
         );
     }
 
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub fn get<C: Config>(&self) -> C {
         self.store
             .read()

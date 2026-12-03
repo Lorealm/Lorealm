@@ -633,6 +633,9 @@ export function createApiClient(platform: PlatformAPI) {
 					http.delete<void>(`/api/v1/roles/${id}/members/${userId}`)
 			}
 		},
+		backups: {
+			create: () => http.post<{ name: string }>('/api/v1/backups')
+		},
 		config: {
 			getAll: () => http.get<ServerConfig>('/api/v1/config'),
 			get: <K extends ConfigKey>(key: K) => http.get<ServerConfig[K]>(`/api/v1/config/${key}`),

@@ -1,13 +1,15 @@
 use std::{io::IsTerminal, path::PathBuf, sync::Arc};
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use dialoguer::{Confirm, Input, Password, Select, theme::ColorfulTheme};
-use lorealm_storage::{BackendConfig, CacheConfig, StorageConfig};
+use lorealm_storage::{BackendConfig, CacheConfig, StorageConfig, config::DEFAULT_MAX_BACKUPS};
 use serde_json::json;
 
 use crate::{
     config::{HostingConfig, MinMax, UserConfig},
     core::AppState,
+    services::backup,
+    telemetry::redact,
     util::scaffold_user,
 };
 
@@ -96,6 +98,7 @@ pub async fn run_storage_setup(state: &Arc<AppState>) -> anyhow::Result<()> {
                 backends,
                 data_directory: PathBuf::from(data_dir),
                 require_postgres_fallback: true,
+                max_backups: DEFAULT_MAX_BACKUPS,
                 cache,
             }
         }
@@ -186,6 +189,7 @@ fn prompt_storage_config(theme: &ColorfulTheme) -> anyhow::Result<StorageConfig>
         backends: vec![backend],
         data_directory: PathBuf::from(data_dir),
         require_postgres_fallback: postgres,
+        max_backups: DEFAULT_MAX_BACKUPS,
         cache,
     })
 }
@@ -251,6 +255,7 @@ fn env_storage_config() -> StorageConfig {
         }],
         data_directory: PathBuf::from("data"),
         require_postgres_fallback: true,
+        max_backups: DEFAULT_MAX_BACKUPS,
         cache: env("LOREALM_REDIS_URL").map(|redis_url| CacheConfig {
             redis_url,
             ..CacheConfig::default()
@@ -350,10 +355,25 @@ pub async fn run_setup(state: Arc<AppState>) -> anyhow::Result<()> {
     }
 
     let cfg_storage = state.config().get::<StorageConfig>();
+    let last_version = cfg_host.last_setup_version.clone().unwrap();
+    let upgrading = last_version != curr_version;
+
+    if upgrading {
+        let label = format!("v{last_version}-to-v{curr_version}");
+        let path = backup::create(&cfg_storage, state.config().path(), &label)
+            .await
+            .context("could not back up the server before updating")?;
+        tracing::info!(path = %redact::path(&path), "backed up the server before updating");
+        if let Err(e) = backup::prune(&cfg_storage).await {
+            tracing::warn!("could not delete old backups: {e:#}");
+        }
+    }
+
     state.init_storage(cfg_storage).await?;
 
-    if curr_version == cfg_host.last_setup_version.unwrap() {
-        return Ok(());
+    if upgrading {
+        cfg_host.last_setup_version = Some(curr_version.to_string());
+        state.config().patch_by_key("hosting", json!(cfg_host))?;
     }
 
     Ok(())
