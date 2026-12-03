@@ -34,7 +34,9 @@
 		"stopPlugin": "{name}を停止",
 		"stopGenerating": "生成を停止",
 		"commands": "コマンド",
-		"removeAction": "Remove {label}"
+		"removeAction": "Remove {label}",
+		"removeImage": "Remove image",
+		"uploadingImage": "Uploading image…"
 	},
 	"message": {
 		"you": "あなた",
@@ -47,7 +49,9 @@
 		"thoughts": "思考",
 		"thinking": "思考中…",
 		"swipe": "スワイプ",
-		"confirmDelete": "Delete this message and its replies?"
+		"confirmDelete": "Delete this message and its replies?",
+		"image": "Attached image",
+		"closeImage": "Close"
 	},
 	"setup": {
 		"title": "Lorealmへようこそ",
@@ -188,6 +192,21 @@
 		"messages": "{count, plural, other {# 件のメッセージ}}",
 		"delete": "会話を削除",
 		"loading": "読み込み中…",
-		"empty": "このキャラクターとの会話はまだありません。"
+		"empty": "このキャラクターとの会話はまだありません。",
+		"rename": "Rename conversation",
+		"titleLabel": "Conversation title",
+		"renameFailed": "Could not rename conversation",
+		"export": "Export conversation",
+		"exportLorealm": "Lorealm file (keeps every branch)",
+		"exportSillyTavern": "SillyTavern chat",
+		"exportFailed": "Could not export conversation",
+		"exportTitle": "Export {name} for SillyTavern",
+		"fileLabel": "Lorealm conversation",
+		"sillyTavernLabel": "SillyTavern chat",
+		"chatFileLabel": "SillyTavern chat or Lorealm conversation",
+		"fileFallback": "conversation",
+		"import": "Import a chat from SillyTavern or Lorealm",
+		"importFailed": "Could not import conversation",
+		"importedWithNotes": "Conversation imported, with some things left out"
 	}
 }
