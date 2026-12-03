@@ -112,7 +112,7 @@ pub mod host {
     }
 
     /// Calls a function provided by another plugin, named `handle.name`.
-    /// 
+    ///
     /// The plugin must be in the manifest's `requires` or `recommends`.
     ///
     /// ```ignore
