@@ -22,7 +22,9 @@
 		"trigger": "disparador",
 		"declaredHere": "declarado aquí",
 		"parameter": "parámetro",
-		"loopBinding": "variable del bucle"
+		"loopBinding": "variable del bucle",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "Un espacio de nombres de estado que usa este documento.",
 	"holds": "Contiene {list}{more, select, true {, y más} other {}}.",
@@ -34,5 +36,8 @@
 	"parameterOf": "Un parámetro de `{proc}`.",
 	"parameterDefault": "Un parámetro de `{proc}`. Por defecto vale `{fallback}`.",
 	"eachElement": "Cada elemento de `{iterable}`.",
-	"hint": "{message}\n\nPista: {hint}"
+	"hint": "{message}\n\nPista: {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }

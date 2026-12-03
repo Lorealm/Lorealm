@@ -22,7 +22,9 @@
 		"trigger": "gatilho",
 		"declaredHere": "declarado aqui",
 		"parameter": "parâmetro",
-		"loopBinding": "associação de ciclo"
+		"loopBinding": "associação de ciclo",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "Um espaço de nomes de estado que este documento usa.",
 	"holds": "Contém {list}{more, select, true {, e mais} other {}}.",
@@ -34,5 +36,8 @@
 	"parameterOf": "Um parâmetro de `{proc}`.",
 	"parameterDefault": "Um parâmetro de `{proc}`. Por predefinição, `{fallback}`.",
 	"eachElement": "Cada elemento de `{iterable}`.",
-	"hint": "{message}\n\nDica: {hint}"
+	"hint": "{message}\n\nDica: {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }

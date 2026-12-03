@@ -22,7 +22,9 @@
 		"trigger": "déclencheur",
 		"declaredHere": "déclaré ici",
 		"parameter": "paramètre",
-		"loopBinding": "liaison de boucle"
+		"loopBinding": "liaison de boucle",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "Un espace de noms d’état utilisé par ce document.",
 	"holds": "Contient {list}{more, select, true {, et plus} other {}}.",
@@ -34,5 +36,8 @@
 	"parameterOf": "Un paramètre de `{proc}`.",
 	"parameterDefault": "Un paramètre de `{proc}`. Vaut `{fallback}` par défaut.",
 	"eachElement": "Chaque élément de `{iterable}`.",
-	"hint": "{message}\n\nAstuce : {hint}"
+	"hint": "{message}\n\nAstuce : {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }

@@ -11,6 +11,7 @@
 		"loadCast": "无法加载演员表",
 		"startChat": "无法开始聊天",
 		"editMessage": "无法编辑消息",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "无法切换消息",
 		"deleteMessage": "无法删除消息",
 		"deleteConversation": "无法删除对话",

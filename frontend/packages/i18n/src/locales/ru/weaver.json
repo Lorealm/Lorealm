@@ -22,7 +22,9 @@
 		"trigger": "триггер",
 		"declaredHere": "объявлено здесь",
 		"parameter": "параметр",
-		"loopBinding": "переменная цикла"
+		"loopBinding": "переменная цикла",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "Пространство имён состояния, которое использует этот документ.",
 	"holds": "Содержит: {list}{more, select, true {, и другое} other {}}.",
@@ -34,5 +36,8 @@
 	"parameterOf": "Параметр `{proc}`.",
 	"parameterDefault": "Параметр `{proc}`. По умолчанию: `{fallback}`.",
 	"eachElement": "Каждый элемент `{iterable}`.",
-	"hint": "{message}\n\nПодсказка: {hint}"
+	"hint": "{message}\n\nПодсказка: {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }

@@ -32,5 +32,9 @@
 	"imported": "Importert",
 	"nothingImported": "Ingenting ble importert",
 	"someFailed": "Noen filer ble ikke importert",
-	"refreshFailed": "Kunne ikke oppdatere etter importen"
+	"refreshFailed": "Kunne ikke oppdatere etter importen",
+	"linkTitle": "Import from a link",
+	"linkHint": "Paste a link to a character card, lorebook, style or Lorealm export.",
+	"linkLabel": "Link",
+	"linkFailed": "Could not import from that link"
 }

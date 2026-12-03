@@ -1,7 +1,8 @@
 {
 	"nav": {
 		"noRealm": "无",
-		"import": "导入"
+		"import": "导入",
+		"importLink": "From link"
 	},
 	"list": {
 		"search": "搜索…",

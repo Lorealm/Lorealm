@@ -485,6 +485,13 @@
 		"cache": "キャッシュ",
 		"enableRedis": "Redisキャッシュを有効にする",
 		"redisUrl": "Redis URL",
-		"keyPrefix": "キープレフィックス"
+		"keyPrefix": "キープレフィックス",
+		"backups": "Backups",
+		"backupNow": "Back up now",
+		"backingUp": "Backing up…",
+		"backupHint": "Saves a copy of the server to the backups folder in the data directory. Backups are automatically made before every update. Postgres databases are not included.",
+		"backupDone": "Saved as {name}.",
+		"maxBackups": "Update backups to keep",
+		"maxBackupsHint": "The oldest is deleted when a new one is made. Manual backups are always kept. 0 keeps all."
 	}
 }

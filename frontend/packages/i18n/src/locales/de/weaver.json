@@ -22,7 +22,9 @@
 		"trigger": "Trigger",
 		"declaredHere": "hier deklariert",
 		"parameter": "Parameter",
-		"loopBinding": "Schleifenbindung"
+		"loopBinding": "Schleifenbindung",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "Ein Zustands-Namespace, den dieses Dokument verwendet.",
 	"holds": "Enthält {list}{more, select, true { und weitere} other {}}.",
@@ -34,5 +36,8 @@
 	"parameterOf": "Ein Parameter von `{proc}`.",
 	"parameterDefault": "Ein Parameter von `{proc}`. Standardwert: `{fallback}`.",
 	"eachElement": "Jedes Element von `{iterable}`.",
-	"hint": "{message}\n\nTipp: {hint}"
+	"hint": "{message}\n\nTipp: {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }

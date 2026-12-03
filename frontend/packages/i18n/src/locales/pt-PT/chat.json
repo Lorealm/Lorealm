@@ -34,7 +34,9 @@
 		"stopPlugin": "Parar {name}",
 		"stopGenerating": "Parar a geração",
 		"commands": "Comandos",
-		"removeAction": "Remove {label}"
+		"removeAction": "Remove {label}",
+		"removeImage": "Remove image",
+		"uploadingImage": "Uploading image…"
 	},
 	"message": {
 		"you": "Você",
@@ -47,7 +49,9 @@
 		"thoughts": "Pensamentos",
 		"thinking": "A pensar…",
 		"swipe": "Deslizar",
-		"confirmDelete": "Delete this message and its replies?"
+		"confirmDelete": "Delete this message and its replies?",
+		"image": "Attached image",
+		"closeImage": "Close"
 	},
 	"setup": {
 		"title": "Bem-vindo ao Lorealm",
@@ -188,6 +192,21 @@
 		"messages": "{count, plural, one {# mensagem} many {# mensagens} other {# mensagens}}",
 		"delete": "Eliminar conversa",
 		"loading": "A carregar…",
-		"empty": "Ainda não há conversas com esta personagem."
+		"empty": "Ainda não há conversas com esta personagem.",
+		"rename": "Rename conversation",
+		"titleLabel": "Conversation title",
+		"renameFailed": "Could not rename conversation",
+		"export": "Export conversation",
+		"exportLorealm": "Lorealm file (keeps every branch)",
+		"exportSillyTavern": "SillyTavern chat",
+		"exportFailed": "Could not export conversation",
+		"exportTitle": "Export {name} for SillyTavern",
+		"fileLabel": "Lorealm conversation",
+		"sillyTavernLabel": "SillyTavern chat",
+		"chatFileLabel": "SillyTavern chat or Lorealm conversation",
+		"fileFallback": "conversation",
+		"import": "Import a chat from SillyTavern or Lorealm",
+		"importFailed": "Could not import conversation",
+		"importedWithNotes": "Conversation imported, with some things left out"
 	}
 }

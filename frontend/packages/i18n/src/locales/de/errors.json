@@ -11,6 +11,7 @@
 		"loadCast": "Die Besetzung konnte nicht geladen werden",
 		"startChat": "Der Chat konnte nicht gestartet werden",
 		"editMessage": "Nachricht konnte nicht bearbeitet werden",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "Nachricht konnte nicht gewechselt werden",
 		"deleteMessage": "Nachricht konnte nicht gelöscht werden",
 		"deleteConversation": "Unterhaltung konnte nicht gelöscht werden",
