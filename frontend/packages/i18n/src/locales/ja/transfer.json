@@ -32,5 +32,9 @@
 	"imported": "インポートしました",
 	"nothingImported": "何もインポートされませんでした",
 	"someFailed": "インポートされなかったファイルがあります",
-	"refreshFailed": "インポート後に更新できませんでした"
+	"refreshFailed": "インポート後に更新できませんでした",
+	"linkTitle": "Import from a link",
+	"linkHint": "Paste a link to a character card, lorebook, style or Lorealm export.",
+	"linkLabel": "Link",
+	"linkFailed": "Could not import from that link"
 }
