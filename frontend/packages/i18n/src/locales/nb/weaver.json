@@ -22,7 +22,9 @@
 		"trigger": "utløser",
 		"declaredHere": "deklarert her",
 		"parameter": "parameter",
-		"loopBinding": "løkkebinding"
+		"loopBinding": "løkkebinding",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "Et tilstandsnavnerom dette dokumentet bruker.",
 	"holds": "Inneholder {list}{more, select, true {, og mer} other {}}.",
@@ -34,5 +36,8 @@
 	"parameterOf": "En parameter til `{proc}`.",
 	"parameterDefault": "En parameter til `{proc}`. Standardverdi er `{fallback}`.",
 	"eachElement": "Hvert element i `{iterable}`.",
-	"hint": "{message}\n\nTips: {hint}"
+	"hint": "{message}\n\nTips: {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }
