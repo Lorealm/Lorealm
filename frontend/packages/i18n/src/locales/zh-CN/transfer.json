@@ -32,5 +32,9 @@
 	"imported": "已导入",
 	"nothingImported": "未导入任何内容",
 	"someFailed": "部分文件未能导入",
-	"refreshFailed": "导入后无法刷新"
+	"refreshFailed": "导入后无法刷新",
+	"linkTitle": "Import from a link",
+	"linkHint": "Paste a link to a character card, lorebook, style or Lorealm export.",
+	"linkLabel": "Link",
+	"linkFailed": "Could not import from that link"
 }
