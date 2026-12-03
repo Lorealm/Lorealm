@@ -11,6 +11,7 @@
 		"loadCast": "Не удалось загрузить состав",
 		"startChat": "Не удалось начать чат",
 		"editMessage": "Не удалось изменить сообщение",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "Не удалось переключить сообщение",
 		"deleteMessage": "Не удалось удалить сообщение",
 		"deleteConversation": "Не удалось удалить разговор",
