@@ -129,6 +129,7 @@
 {#snippet field(label: string, hint: string, get: () => string, set: (v: string) => void, rows = 6)}
 	<ContextField
 		{label}
+		editorKind="character"
 		hint={hint || undefined}
 		value={get()}
 		{rows}
@@ -317,6 +318,7 @@
 									</div>
 								</div>
 								<ContextField
+									editorKind="character"
 									value={greeting.text}
 									rows={4}
 									onchange={(v) => {
@@ -363,6 +365,7 @@
 								</div>
 								<ContextField
 									label={t.studio.characterEditor.example({ n: i + 1 })}
+									editorKind="character"
 									value={example.content}
 									rows={5}
 									onchange={(v) => {

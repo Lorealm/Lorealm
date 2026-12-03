@@ -21,6 +21,7 @@ export interface StorageConfig {
 	backends: BackendConfig[];
 	data_directory: string;
 	require_postgres_fallback: boolean;
+	max_backups: number;
 	cache?: CacheConfig | null;
 }
 

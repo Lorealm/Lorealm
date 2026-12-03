@@ -109,6 +109,8 @@ class Start {
 	plugins = (handle?: string) => this.#chain.go({ view: 'plugins', id: handle });
 	marketplace = (handle?: string) =>
 		this.#chain.go({ view: 'plugins', tab: 'marketplace', id: handle });
+	/** A plugin's `tab` slot, by its key. */
+	pluginTab = (key: string) => this.#chain.go({ view: 'plugin', id: key });
 
 	studio(): StudioStage {
 		this.#chain.go(router.recallStudio());

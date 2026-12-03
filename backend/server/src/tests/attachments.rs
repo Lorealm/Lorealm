@@ -38,7 +38,11 @@ fn env(storage: Arc<dyn Storage>, dir: Option<tempfile::TempDir>) -> Env {
             Arc::clone(&snow),
             Default::default(),
         ),
-        lorebooks: LorebookService::new(Arc::clone(&storage), Arc::clone(&snow)),
+        lorebooks: LorebookService::new(
+            Arc::clone(&storage),
+            Arc::clone(&snow),
+            Default::default(),
+        ),
         tools: UserToolService::new(Arc::clone(&storage), Arc::clone(&snow)),
         widgets: UserWidgetService::new(Arc::clone(&storage), Arc::clone(&snow)),
         storage,

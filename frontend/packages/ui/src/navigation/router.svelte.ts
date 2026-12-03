@@ -138,7 +138,10 @@ class Router {
 			this.#stack = [saved];
 			this.#index = 0;
 			this.#remember(saved);
-			if ('id' in saved && saved.id !== undefined) this.#fallback = { ...saved, id: undefined };
+			// A plugin's tab has nothing to fall back to within it.
+			if (saved.view === 'plugin') this.#fallback = HOME;
+			else if ('id' in saved && saved.id !== undefined)
+				this.#fallback = { ...saved, id: undefined };
 		}
 		this.#mark(true);
 		this.enter();

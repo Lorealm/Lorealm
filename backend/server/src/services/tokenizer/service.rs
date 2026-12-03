@@ -348,7 +348,7 @@ impl TokenizerService {
     /// Validate + convert to kitoken's canonical binary on a blocking thread,
     /// since `from_slice` is CPU-bound. Invalid bytes surface as `InvalidData`.
     async fn to_canonical(raw: Bytes) -> Result<Vec<u8>, TokenizerError> {
-        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, TokenizerError> {
+        crate::telemetry::spawn_blocking(move || -> Result<Vec<u8>, TokenizerError> {
             let tokenizer = Kitoken::from_slice(&raw)
                 .map_err(|e| TokenizerError::InvalidData(e.to_string()))?;
             Ok(tokenizer.to_vec())

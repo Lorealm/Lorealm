@@ -1,5 +1,7 @@
 mod characters;
 mod hosting;
+mod imports;
+mod lorebooks;
 mod plugins;
 mod rate_limit;
 mod session;
@@ -16,7 +18,9 @@ use std::{
 
 pub use characters::*;
 pub use hosting::{HostingConfig, OpenFileLimit};
+pub use imports::ImportConfig;
 use indexmap::IndexMap;
+pub use lorebooks::LorebooksConfig;
 pub use plugins::PluginConfig;
 pub use rate_limit::*;
 pub use session::*;
@@ -99,8 +103,10 @@ impl ConfigProvider {
         provider.register::<SessionConfig>();
         provider.register::<UserConfig>();
         provider.register::<CharacterConfig>();
+        provider.register::<LorebooksConfig>();
         provider.register::<TokenizerConfig>();
         provider.register::<PluginConfig>();
+        provider.register::<ImportConfig>();
         provider.register::<TaskConfig>();
         provider.register::<RateLimitConfig>();
 
@@ -127,6 +133,10 @@ impl ConfigProvider {
                 serde_json::to_value(&config)
             }),
         );
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     pub fn get<C: Config>(&self) -> C {

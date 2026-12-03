@@ -37,7 +37,7 @@ impl UserStorage for CachedStorage {
     async fn delete_user(&self, id: Snowflake) -> Result<bool, StorageError> {
         let result = self.backend.delete_user(id).await?;
         if result {
-            self.cache_del(&self.key("user", &id.to_string())).await;
+            self.cache_clear("*").await;
         }
         Ok(result)
     }

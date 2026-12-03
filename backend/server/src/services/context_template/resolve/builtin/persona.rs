@@ -41,17 +41,21 @@ impl ContextSource for PersonaResolver {
         };
 
         let blocks = match node_id {
-            "description" => {
-                if let Some(desc) = &persona.description {
-                    text_block(
+            "description" => match ctx.variables.get("user", "description") {
+                Some(desc) if ctx.variables.is_overridden("user", "description") => text_block(
+                    PromptRole::System,
+                    &desc.to_output_string(),
+                    ContentRef::Verbatim,
+                ),
+                _ => match &persona.description {
+                    Some(desc) => text_block(
                         PromptRole::System,
                         desc,
                         ContentRef::Persona(persona.clone()),
-                    )
-                } else {
-                    Vec::new()
-                }
-            }
+                    ),
+                    None => Vec::new(),
+                },
+            },
             other => {
                 return Err(ContextError::UnknownSourceNode {
                     source_id: "persona".into(),

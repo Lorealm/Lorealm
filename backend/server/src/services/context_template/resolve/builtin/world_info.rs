@@ -7,7 +7,8 @@ use context_weaver::{
 };
 use kitoken::Kitoken;
 use lorealm_plugins::LorebookEntry;
-use lorealm_storage::models::{ActivationState, Snowflake};
+use lorealm_storage::models::{ActivationState, Lorebook, Snowflake};
+use tracing::Instrument;
 use weaver_lang::Value as WeaverValue;
 
 use crate::{
@@ -17,7 +18,7 @@ use crate::{
             BlockPart, ContentRef, PromptTurn, SettingDefinition, SettingType, SourceDefinition,
             SourceNodeDefinition, SourceType, to_weaver_lorebook, weaver::stdlib::StdlibPlugin,
         },
-        state::{CapturedState, StatePool, StateService},
+        state::{CapturedState, StatePool, StateService, write_var},
     },
     util::weaver::{json_to_weaver, weaver_to_json},
 };
@@ -172,10 +173,143 @@ impl ContextSource for WorldInfoResolver {
 }
 
 impl WorldInfoResolver {
+    #[tracing::instrument(
+        level = "debug",
+        name = "lorebook.pipeline",
+        skip_all,
+        fields(books = tracing::field::Empty, activated = tracing::field::Empty)
+    )]
     async fn run_pipeline(
         &self,
         ctx: &ResolveContext<'_>,
     ) -> Result<(Vec<AssembledBlock>, Option<CapturedState>), ContextError> {
+        let lorebooks = self
+            .load_lorebooks(ctx)
+            .instrument(tracing::debug_span!("lorebook.load"))
+            .await?;
+        tracing::Span::current().record("books", lorebooks.len());
+
+        // Init with the first book, stack the rest. No active books -> every slot empty.
+        let mut iter = lorebooks.into_iter();
+        let Some(first) = iter.next() else {
+            return Ok((Vec::new(), None));
+        };
+
+        let setup = tracing::debug_span!("lorebook.setup").entered();
+
+        let tokenizer = WeaverTokenizer {
+            inner: Arc::clone(ctx.tokenizer),
+        };
+
+        let mut book_ids: HashMap<Snowflake, BookId> = HashMap::new();
+
+        let first_sf = first.id;
+        let mut weaver = ContextWeaver::new(to_weaver_lorebook(first)?).with_config(EngineConfig {
+            lenient: false,
+            ..Default::default()
+        });
+
+        weaver.set_tokenizer(Box::new(tokenizer));
+        weaver.register_plugin(StdlibPlugin)?;
+
+        if let Some(plugins) = &ctx.plugins {
+            weaver.register_plugin(plugins.clone())?;
+        }
+
+        book_ids.insert(first_sf, BookId(0)); // The first BookId is always 0
+
+        for book in iter {
+            let sf = book.id;
+            let bid = weaver.add_lorebook(to_weaver_lorebook(book)?);
+            book_ids.insert(sf, bid);
+        }
+
+        let state = ctx.state;
+        let homes = ctx.variables.homes().cloned().unwrap_or_default();
+
+        let (homed, fixed): (Vec<_>, Vec<_>) = ctx
+            .variables
+            .effective()
+            .into_iter()
+            .partition(|(scope, _)| homes.of(scope).is_some());
+
+        for (scope, _) in &fixed {
+            weaver.reserve_namespace(scope, NamespaceAccess::ReadOnly);
+        }
+        for scope in ["char", "user"] {
+            weaver.reserve_namespace(scope, NamespaceAccess::ReadWrite);
+        }
+
+        let mut input = state.persistent.clone();
+        for (scope, vars) in &homed {
+            let ns = input.entry(scope.clone()).or_default();
+            for (name, value) in vars {
+                write_var(ns, name, &weaver_to_json(value)?);
+            }
+        }
+
+        weaver.restore_persistent(to_weaver_snapshot(&input)?);
+
+        for (sf, act) in &state.activation {
+            if let Some(&bid) = book_ids.get(sf) {
+                let activation = storage_activation_to_weaver(act.clone())?;
+                weaver.restore_activation_state(bid, activation);
+            }
+        }
+
+        for (scope, vars) in &fixed {
+            for (name, value) in vars {
+                weaver.set_variable(scope, name, value.clone());
+            }
+        }
+
+        // Each module's values are a read-only scope named after it.
+        if let Some(plugins) = &ctx.plugins {
+            for (module, values) in plugins.module_values().iter() {
+                weaver.reserve_namespace(module, NamespaceAccess::ReadOnly);
+                if let WeaverValue::Object(exports) = values {
+                    for (name, value) in exports {
+                        weaver.set_variable(module, name, value.clone());
+                    }
+                }
+            }
+        }
+
+        drop(setup);
+
+        let cw_messages = convert_messages(ctx.messages);
+        let blocks = tracing::debug_span!("lorebook.activate", messages = cw_messages.len())
+            .in_scope(|| weaver.assemble(&cw_messages))?;
+        tracing::Span::current().record("activated", blocks.len());
+
+        let _export = tracing::debug_span!("lorebook.export").entered();
+        let exported = weaver.export_persistent();
+        let output_pool = to_state_pool(&exported)?;
+        let mut persistent = self.state.diff(&input, &output_pool);
+
+        homes.rehome(&mut persistent);
+
+        let states = weaver.activation_states();
+        let mut activation = HashMap::with_capacity(book_ids.len());
+
+        for (&sf, &bid) in &book_ids {
+            let weaver_act = &states[bid.0];
+            activation.insert(sf, weaver_activation_to_storage(weaver_act)?);
+        }
+
+        let captured = CapturedState {
+            activation,
+            persistent,
+        };
+
+        Ok((blocks, Some(captured)))
+    }
+
+    /// The lorebooks in play: the active ones, plus the character's own.
+    async fn load_lorebooks(
+        &self,
+        ctx: &ResolveContext<'_>,
+    ) -> Result<Vec<Lorebook>, ContextError> {
         let mut lorebooks = match ctx.lorebook_ids {
             Some(ids) => self.state.get_lorebooks_by_ids(ctx.user_id, ids).await?,
             None => self
@@ -202,91 +336,7 @@ impl WorldInfoResolver {
             }
         }
 
-        // Init with the first book, stack the rest. No active books -> every slot empty.
-        let mut iter = lorebooks.into_iter();
-        let Some(first) = iter.next() else {
-            return Ok((Vec::new(), None));
-        };
-
-        let tokenizer = WeaverTokenizer {
-            inner: Arc::clone(ctx.tokenizer),
-        };
-
-        let mut book_ids: HashMap<Snowflake, BookId> = HashMap::new();
-
-        let first_sf = first.id;
-        let mut weaver = ContextWeaver::new(to_weaver_lorebook(first)?).with_config(EngineConfig {
-            lenient: false,
-            ..Default::default()
-        });
-
-        weaver.set_tokenizer(Box::new(tokenizer));
-        weaver.register_plugin(StdlibPlugin)?;
-        if let Some(plugins) = &ctx.plugins {
-            weaver.register_plugin(plugins.clone())?;
-        }
-
-        book_ids.insert(first_sf, BookId(0)); // The first BookId is always 0
-
-        for book in iter {
-            let sf = book.id;
-            let bid = weaver.add_lorebook(to_weaver_lorebook(book)?);
-            book_ids.insert(sf, bid);
-        }
-
-        let state = ctx.state;
-
-        for (scope, _) in ctx.variables.iter() {
-            weaver.reserve_namespace(scope, NamespaceAccess::ReadOnly);
-        }
-
-        weaver.restore_persistent(to_weaver_snapshot(&state.persistent)?);
-
-        for (sf, act) in &state.activation {
-            if let Some(&bid) = book_ids.get(sf) {
-                let activation = storage_activation_to_weaver(act.clone())?;
-                weaver.restore_activation_state(bid, activation);
-            }
-        }
-
-        for (scope, vars) in ctx.variables.iter() {
-            for (name, value) in vars {
-                weaver.set_variable(scope, name, value.clone());
-            }
-        }
-
-        // Each module's values are a read-only scope named after it.
-        if let Some(plugins) = &ctx.plugins {
-            for (module, values) in plugins.module_values().iter() {
-                weaver.reserve_namespace(module, NamespaceAccess::ReadOnly);
-                if let WeaverValue::Object(exports) = values {
-                    for (name, value) in exports {
-                        weaver.set_variable(module, name, value.clone());
-                    }
-                }
-            }
-        }
-
-        let cw_messages = convert_messages(ctx.messages);
-        let blocks = weaver.assemble(&cw_messages)?;
-
-        let exported = weaver.export_persistent();
-        let output_pool = to_state_pool(&exported)?;
-        let persistent = self.state.diff(&state.persistent, &output_pool);
-
-        let states = weaver.activation_states();
-        let mut activation = HashMap::with_capacity(book_ids.len());
-        for (&sf, &bid) in &book_ids {
-            let weaver_act = &states[bid.0];
-            activation.insert(sf, weaver_activation_to_storage(weaver_act)?);
-        }
-
-        let captured = CapturedState {
-            activation,
-            persistent,
-        };
-
-        Ok((blocks, Some(captured)))
+        Ok(lorebooks)
     }
 }
 

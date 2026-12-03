@@ -40,6 +40,7 @@ impl UserToolStorage for CachedStorage {
         self.backend.delete_tool(id).await?;
         self.cache_del(&self.key("user_tool", &id.to_string()))
             .await;
+        self.cache_clear("character").await;
         Ok(())
     }
 }

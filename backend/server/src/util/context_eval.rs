@@ -240,9 +240,8 @@ impl UsageReport {
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct CountResult(HashMap<ContextSource, u32>);
 
-#[cfg(test)]
 impl CountResult {
-    fn total(&self) -> u32 {
+    pub fn total(&self) -> u32 {
         self.0.values().sum()
     }
 }

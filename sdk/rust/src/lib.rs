@@ -110,6 +110,18 @@ pub mod host {
     pub fn emit(topic: &str, payload: &impl Serialize) -> Result<()> {
         Ok(raw::emit(topic, &serde_json::to_string(payload)?)?)
     }
+
+    /// Calls a function provided by another plugin, named `handle.name`.
+    ///
+    /// The plugin must be in the manifest's `requires` or `recommends`.
+    ///
+    /// ```ignore
+    /// let total: u64 = host::call_function("telemetry.clicks", &json!({ "page": "chat" }))?;
+    /// ```
+    pub fn call_function<T: DeserializeOwned>(function: &str, args: &impl Serialize) -> Result<T> {
+        let result = raw::call_function(function, &serde_json::to_string(args)?)?;
+        Ok(serde_json::from_str(&result)?)
+    }
 }
 
 /// A Lorealm Plugin.
@@ -183,9 +195,24 @@ pub trait Plugin: Sized + Send + 'static {
         unhandled("frontend", call)
     }
 
+    /// Fired when the user imports from a URL on one of the hosts in the
+    /// manifest's `[provides] import_hosts` section.
+    ///
+    /// Should return the raw file as-is. The server automatically tries
+    /// recognizing the file format, and will fail if the data is invalid.
+    fn import(&mut self, url: String) -> Result<Vec<u8>> {
+        unhandled("import", url)
+    }
+
     /// An event the plugin subscribed to with [`host::subscribe`].
     fn custom(&mut self, event: CustomEvent) -> Result<()> {
         unhandled("custom", event)
+    }
+
+    /// Another plugin called one of the functions in the manifest's
+    /// `[provides] functions`. The value you return is what it receives.
+    fn function(&mut self, call: FunctionCall) -> Result<Value> {
+        unhandled("function", call)
     }
 
     /// Fired after generation, just after a reply was saved.
@@ -347,10 +374,12 @@ pub mod __private {
             Event::Processor(call) => Response::Processor(plugin.processor(call)?.to_string()),
             Event::Source(call) => Response::Source(plugin.source(call)?),
             Event::Frontend(call) => Response::Frontend(plugin.frontend(call)?.to_string()),
+            Event::Import(url) => Response::Import(plugin.import(url)?),
             Event::Custom(event) => {
                 plugin.custom(event)?;
                 Response::Custom
             }
+            Event::Function(call) => Response::Function(plugin.function(call)?.to_string()),
             Event::AfterGenerate(reply) => {
                 plugin.after_generate(reply)?;
                 Response::AfterGenerate

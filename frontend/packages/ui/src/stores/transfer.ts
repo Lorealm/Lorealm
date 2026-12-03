@@ -1,5 +1,6 @@
 import { useApi, usePlatform } from '#lib/api/client.js';
 import type { Snowflake } from '#lib/types/core.js';
+import type { ChatFileFormat } from '#lib/types/conversation.js';
 import { extractError } from '#lib/types/error.js';
 import type { TransferFile, TransferKind } from '#lib/types/transfer.js';
 import { characterStore } from './character.svelte.js';
@@ -71,6 +72,70 @@ export async function exportSillyTavernLorebook(id: Snowflake, name: string) {
 	}
 }
 
+export async function exportConversation(id: Snowflake, name: string, format: ChatFileFormat) {
+	const tavern = format === 'sillytavern';
+
+	try {
+		const { content, warnings } = await useApi().chat.export(id, format);
+
+		if (warnings.length > 0) {
+			const download = t.transfer.download;
+			const choice = await showPopup({
+				title: t.chat.conversations.exportTitle({ name }),
+				message: [t.transfer.wontCarry, warnings.map((w) => `- ${w.message}`).join('\n')].join(
+					'\n\n'
+				),
+				variant: 'warning',
+				actions: [{ label: t.common.cancel }, { label: download, tone: 'primary' }]
+			});
+			if (choice !== download) return;
+		}
+
+		const stem = fileStem(name, t.chat.conversations.fileFallback);
+		await usePlatform().files.save(content, {
+			label: tavern ? t.chat.conversations.sillyTavernLabel : t.chat.conversations.fileLabel,
+			extensions: [tavern ? 'jsonl' : 'json'],
+			suggestedName: tavern ? `${stem}.jsonl` : `${stem}.conversation.json`
+		});
+	} catch (e) {
+		showApiError(e, { title: t.chat.conversations.exportFailed });
+	}
+}
+
+/** A Lorealm file is one JSON document; anything else is read as SillyTavern's JSONL. */
+function chatFormat(text: string): ChatFileFormat {
+	try {
+		const json = JSON.parse(text);
+		if (typeof json?.lorealm === 'number' && json.kind === 'conversation') return 'lorealm';
+	} catch {
+		// Several lines of JSON, or not JSON at all.
+	}
+	return 'sillytavern';
+}
+
+/** Asks for a chat file and imports it as a conversation with the character. */
+export async function importConversation(characterId: Snowflake): Promise<Snowflake | null> {
+	try {
+		const text = await usePlatform().files.open({
+			label: t.chat.conversations.chatFileLabel,
+			extensions: ['jsonl', 'json']
+		});
+		if (text === null) return null;
+		const { id, warnings } = await useApi().chat.import(characterId, chatFormat(text), text);
+		if (warnings.length > 0) {
+			void showPopup({
+				title: t.chat.conversations.importedWithNotes,
+				message: warnings.map((w) => `- ${w.message}`).join('\n'),
+				variant: 'warning'
+			});
+		}
+		return id;
+	} catch (e) {
+		showApiError(e, { title: t.chat.conversations.importFailed });
+		return null;
+	}
+}
+
 type Detected =
 	| { kind: 'character' }
 	| { kind: 'style'; text: string }
@@ -111,9 +176,26 @@ async function detect(file: File): Promise<Detected | null> {
 	return null;
 }
 
-/**
- * Works out what each file holds, asks to confirm the lot, then imports them.
- */
+function urlFileName(url: string): string {
+	try {
+		const last = new URL(url).pathname.split('/').filter(Boolean).pop();
+		if (last) return decodeURIComponent(last);
+	} catch {
+		// Named after the whole URL instead.
+	}
+	return url;
+}
+
+export async function fileFromUrl(url: string): Promise<File | null> {
+	try {
+		const blob = await useApi().imports.fetch(url);
+		return new File([blob], urlFileName(url), { type: blob.type });
+	} catch (e) {
+		showApiError(e, { title: t.transfer.linkFailed });
+		return null;
+	}
+}
+
 export async function importFiles(files: File[]) {
 	const failed: string[] = [];
 	const notes: string[] = [];

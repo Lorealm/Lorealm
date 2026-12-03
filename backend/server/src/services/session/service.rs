@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use lorealm_storage::{
-    Storage,
+    Storage, StorageError,
     models::{CreateSession, Session, Snowflake},
 };
 use rand::{TryRng, rngs::SysRng};
@@ -18,6 +18,10 @@ use crate::{
         snowflake::SnowflakeService,
     },
 };
+
+/// How long a rotated-out session token keeps working, so requests already in
+/// flight with the old cookie don't fail.
+const ROTATION_GRACE: chrono::Duration = chrono::Duration::seconds(30);
 
 #[derive(Clone)]
 pub struct SessionService {
@@ -84,7 +88,7 @@ impl SessionService {
         let secret = server_secret.expose_secret().as_bytes();
         let session_token = lorealm_encryption::hash_session_token(token, secret)?;
 
-        let session = self
+        let mut session = self
             .storage
             .get_session_by_token(&session_token)
             .await?
@@ -99,40 +103,48 @@ impl SessionService {
             return Err(AuthError::Expired);
         }
 
-        // Determine if we should rotate/extend based on policy
-        let should_rotate = match self.config.sliding_policy {
-            SlidingPolicy::Fixed => false,
-            SlidingPolicy::Always => true,
-            SlidingPolicy::Window(window_secs) => {
-                let remaining = session.expires_at - now;
-                remaining < chrono::Duration::seconds(window_secs)
-            }
-        };
+        let via_previous_token = session.token != session_token;
+        let should_rotate = !via_previous_token
+            && match self.config.sliding_policy {
+                SlidingPolicy::Fixed => false,
+                SlidingPolicy::Always => true,
+                SlidingPolicy::Window(window_secs) => {
+                    let remaining = session.expires_at - now;
+                    remaining < chrono::Duration::seconds(window_secs)
+                }
+            };
 
         let mut new_token = None;
 
         if should_rotate {
-            let new_expires_at = Some(now + chrono::Duration::seconds(self.config.ttl_seconds));
+            let new_expires_at = now + chrono::Duration::seconds(self.config.ttl_seconds);
             let new_token_raw = generate_token(self.config.token_length)?;
             let new_token_hash = lorealm_encryption::hash_session_token(&new_token_raw, secret)?;
 
-            self.storage
+            let rotated = self
+                .storage
                 .rotate_session_token(
                     session.id,
                     &new_token_hash,
                     &session_token,
-                    session.expires_at,
-                    new_expires_at,
+                    now + ROTATION_GRACE,
+                    Some(new_expires_at),
                 )
-                .await?;
+                .await;
 
-            new_token = Some(new_token_raw);
+            match rotated {
+                Ok(()) => {
+                    session.previous_token = Some(session_token);
+                    session.token = new_token_hash;
+                    session.expires_at = new_expires_at;
+                    new_token = Some(new_token_raw);
+                }
+                Err(StorageError::NotFound(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
         }
 
-        Ok(ValidatedSession {
-            session,
-            new_token, // Awlays `None` for Fixed policy
-        })
+        Ok(ValidatedSession { session, new_token })
     }
 
     pub async fn revoke_session(&self, id: Snowflake) -> Result<(), AuthError> {
@@ -197,4 +209,53 @@ pub(crate) fn generate_token(length: usize) -> Result<String, AuthError> {
         .try_fill_bytes(&mut random_bytes)
         .map_err(|_| AuthError::TokenGenerationFailed)?;
     Ok(URL_SAFE_NO_PAD.encode(&random_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use lorealm_storage::backends::MemoryStorage;
+
+    use super::*;
+    use crate::extract::DeviceType;
+
+    async fn rotating_service() -> (SessionService, SecretString, String) {
+        let service = SessionService::new(
+            Arc::new(MemoryStorage::new()),
+            Arc::new(SnowflakeService::new(0)),
+            SessionConfig {
+                sliding_policy: SlidingPolicy::Always,
+                ..Default::default()
+            },
+        );
+        let secret = SecretString::from("test-secret");
+        let created = service
+            .create_session(
+                Snowflake(1),
+                &secret,
+                UserDevice {
+                    raw_user_agent: "test".into(),
+                    _device_type: DeviceType::Desktop,
+                    _os: None,
+                    _browser: None,
+                    ip: None,
+                },
+            )
+            .await
+            .unwrap();
+        (service, secret, created.raw_token)
+    }
+
+    #[tokio::test]
+    async fn previous_token_is_accepted_without_rotating_again() {
+        let (service, secret, old) = rotating_service().await;
+
+        let first = service.validate_session(&old, &secret).await.unwrap();
+        let new = first.new_token.expect("Always policy rotates");
+
+        let late = service.validate_session(&old, &secret).await.unwrap();
+        assert!(late.new_token.is_none());
+        assert_eq!(late.session.id, first.session.id);
+
+        assert!(service.validate_session(&new, &secret).await.is_ok());
+    }
 }

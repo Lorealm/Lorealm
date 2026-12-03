@@ -53,6 +53,8 @@ impl CharacterStorage for CachedStorage {
     async fn delete_character(&self, id: Snowflake) -> Result<bool, StorageError> {
         let result = self.backend.delete_character(id).await?;
         self.cache_del(&self.character_key(id)).await;
+        self.cache_del(&self.key("persona_override", &id.to_string()))
+            .await;
         Ok(result)
     }
 

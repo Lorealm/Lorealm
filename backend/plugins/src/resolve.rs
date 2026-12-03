@@ -72,12 +72,11 @@ pub fn resolve(plugins: &[&Manifest]) -> Resolution {
     }
 }
 
-/// Stable topological sort over indices into `plugins`. Returns the sorted
-/// indices and those left over by a cycle.
-fn sort(plugins: &[&Manifest]) -> (Vec<usize>, Vec<usize>) {
+/// A list of sets over the indicies of which plugins must load before
+/// any given plugin.
+pub fn load_after(plugins: &[&Manifest]) -> Vec<HashSet<usize>> {
     let index = |h: &String| plugins.iter().position(|m| &m.plugin.handle == h);
 
-    // edges[i] holds every plugin that must load before i.
     let mut edges: Vec<HashSet<usize>> = vec![HashSet::new(); plugins.len()];
     for (i, m) in plugins.iter().enumerate() {
         let c = &m.compatibility;
@@ -88,6 +87,13 @@ fn sort(plugins: &[&Manifest]) -> (Vec<usize>, Vec<usize>) {
             edges[after].insert(i);
         }
     }
+    edges
+}
+
+/// Stable topological sort over indices into `plugins`. Returns the sorted
+/// indices and those left over by a cycle.
+fn sort(plugins: &[&Manifest]) -> (Vec<usize>, Vec<usize>) {
+    let edges = load_after(plugins);
 
     let mut order = Vec::new();
     let mut placed = vec![false; plugins.len()];
@@ -117,7 +123,7 @@ mod tests {
             description = ""
             author = "Test"
             version = "{version}"
-            api = "0.1.0"
+            api = "0.3.0"
 
             [compatibility]
             {compat}
@@ -214,6 +220,21 @@ mod tests {
 
         assert_eq!(r.order, ["a"]);
         assert_eq!(skipped(&r), ["b", "c"]);
+    }
+
+    #[test]
+    fn load_after_covers_every_kind_of_ordering() {
+        let plugins = [
+            plugin("a", "1.0.0", r#"requires = { b = "*" }"#),
+            plugin("b", "1.0.0", r#"loaded_after = ["c", "missing"]"#),
+            plugin("c", "1.0.0", r#"loaded_before = ["a"]"#),
+        ];
+
+        let edges = load_after(&plugins.iter().collect::<Vec<_>>());
+
+        assert_eq!(edges[0], HashSet::from([1, 2]));
+        assert_eq!(edges[1], HashSet::from([2]));
+        assert!(edges[2].is_empty());
     }
 
     #[test]

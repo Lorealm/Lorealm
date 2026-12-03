@@ -132,6 +132,10 @@ export type Messages = {
 			commands: string;
 			/** Remove {label} */
 			removeAction: (args: { label: string }) => string;
+			/** Remove image */
+			removeImage: string;
+			/** Uploading image… */
+			uploadingImage: string;
 		};
 		message: {
 			/** You */
@@ -156,6 +160,10 @@ export type Messages = {
 			swipe: string;
 			/** Delete this message and its replies? */
 			confirmDelete: string;
+			/** Attached image */
+			image: string;
+			/** Close */
+			closeImage: string;
 		};
 		setup: {
 			/** Welcome to Lorealm */
@@ -410,6 +418,36 @@ export type Messages = {
 			loading: string;
 			/** No conversations with this character yet. */
 			empty: string;
+			/** Rename conversation */
+			rename: string;
+			/** Conversation title */
+			titleLabel: string;
+			/** Could not rename conversation */
+			renameFailed: string;
+			/** Export conversation */
+			export: string;
+			/** Lorealm file (keeps every branch) */
+			exportLorealm: string;
+			/** SillyTavern chat */
+			exportSillyTavern: string;
+			/** Could not export conversation */
+			exportFailed: string;
+			/** Export {name} for SillyTavern */
+			exportTitle: (args: { name: string }) => string;
+			/** Lorealm conversation */
+			fileLabel: string;
+			/** SillyTavern chat */
+			sillyTavernLabel: string;
+			/** SillyTavern chat or Lorealm conversation */
+			chatFileLabel: string;
+			/** conversation */
+			fileFallback: string;
+			/** Import a chat from SillyTavern or Lorealm */
+			import: string;
+			/** Could not import conversation */
+			importFailed: string;
+			/** Conversation imported, with some things left out */
+			importedWithNotes: string;
 		};
 	};
 	commands: {
@@ -870,6 +908,8 @@ export type Messages = {
 			startChat: string;
 			/** Failed to edit message */
 			editMessage: string;
+			/** Failed to attach image */
+			attachImage: string;
 			/** Failed to switch message */
 			switchMessage: string;
 			/** Failed to delete message */
@@ -1399,6 +1439,12 @@ export type Messages = {
 		enabled: string;
 		/** Enable */
 		enable: string;
+		/** Drag to reorder, or Alt+Arrow */
+		reorder: string;
+		/** Reorder {name} */
+		reorderNamed: (args: { name: string }) => string;
+		/** Loads after {name} */
+		loadsAfter: (args: { name: string }) => string;
 		/** {name} settings */
 		settingsNamed: (args: { name: string }) => string;
 		/** Settings */
@@ -1444,6 +1490,8 @@ export type Messages = {
 			"chat:write": string;
 			/** Store its own data */
 			"data:persist": string;
+			/** Add images to your chats */
+			"media:write": string;
 			/** Generate a response on your behalf */
 			"model:generate": string;
 			/** Send requests to the hosts below */
@@ -1481,6 +1529,14 @@ export type Messages = {
 		permissionsTitle: string;
 		/** Send requests to */
 		sendRequestsTo: string;
+		/** Imports links from */
+		importsFrom: string;
+		problems: {
+			/** This plugin was built for plugin API {api}, which this server doesn't run. */
+			api: (args: { api: string }) => string;
+			/** This plugin couldn't be loaded. */
+			broken: string;
+		};
 		/** None. */
 		none: string;
 		/** This plugin has no README. */
@@ -3226,6 +3282,20 @@ export type Messages = {
 			redisUrl: string;
 			/** Key prefix */
 			keyPrefix: string;
+			/** Backups */
+			backups: string;
+			/** Back up now */
+			backupNow: string;
+			/** Backing up… */
+			backingUp: string;
+			/** Saves a copy of the server to the backups folder in the data directory. Backups are automatically made before every update. Postgres databases are not included. */
+			backupHint: string;
+			/** Saved as {name}. */
+			backupDone: (args: { name: string }) => string;
+			/** Update backups to keep */
+			maxBackups: string;
+			/** The oldest is deleted when a new one is made. Manual backups are always kept. 0 keeps all. */
+			maxBackupsHint: string;
 		};
 	};
 	shell: {
@@ -3288,6 +3358,8 @@ export type Messages = {
 			noRealm: string;
 			/** Import */
 			import: string;
+			/** From link */
+			importLink: string;
 		};
 		list: {
 			/** Search… */
@@ -4349,6 +4421,14 @@ export type Messages = {
 		someFailed: string;
 		/** Could not refresh after importing */
 		refreshFailed: string;
+		/** Import from a link */
+		linkTitle: string;
+		/** Paste a link to a character card, lorebook, style or Lorealm export. */
+		linkHint: string;
+		/** Link */
+		linkLabel: string;
+		/** Could not import from that link */
+		linkFailed: string;
 	};
 	weaver: {
 		keywords: {
@@ -4396,6 +4476,10 @@ export type Messages = {
 			parameter: string;
 			/** loop binding */
 			loopBinding: string;
+			/** input */
+			input: string;
+			/** property */
+			property: string;
 		};
 		/** A state namespace this document uses. */
 		namespaceDoc: string;
@@ -4419,5 +4503,11 @@ export type Messages = {
 		eachElement: (args: { iterable: string }) => string;
 		/** {message}  Hint: {hint} */
 		hint: (args: { message: string; hint: string }) => string;
+		/** An input of this tool. */
+		toolInput: string;
+		/** An optional input of this tool. Empty when the caller leaves it out. */
+		optionalToolInput: string;
+		/** A property this widget is attached with. */
+		widgetProp: string;
 	};
 };

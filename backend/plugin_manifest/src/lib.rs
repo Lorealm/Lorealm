@@ -11,6 +11,7 @@ pub const PERMISSIONS: &[&str] = &[
     "chat:read",
     "chat:write",
     "data:persist",
+    "media:write",
     "model:generate",
     "net:fetch",
     "persona:read",
@@ -62,6 +63,12 @@ pub struct Provides {
     /// The events it may emit.
     #[serde(default)]
     pub events: Vec<String>,
+    /// The functions other plugins may call with `call-function`.
+    #[serde(default)]
+    pub functions: Vec<String>,
+    /// Provided domains for importing content, such as `chub.ai` or `botbooru.com`
+    #[serde(default)]
+    pub import_hosts: Vec<String>,
 }
 
 /// Where the plugin may send requests.
@@ -222,6 +229,7 @@ impl Manifest {
             .network
             .hosts
             .iter()
+            .chain(&manifest.provides.import_hosts)
             .find(|h| h.is_empty() || h.contains(['/', '@', ' ']))
         {
             return Err(ManifestError::InvalidHost(host.clone()));
@@ -258,6 +266,10 @@ mod tests {
             [structure]
             backend = "build/plugin.wasm"
 
+            [provides]
+            import_hosts = ["chub.ai"]
+            functions = ["render"]
+
             [[frontend.slots]]
             slot = "inspector"
             entry = "inspector.html"
@@ -277,6 +289,8 @@ mod tests {
         );
         assert_eq!(manifest.frontend.path, PathBuf::from("frontend"));
         assert_eq!(manifest.frontend.slots[0].entry, "inspector.html");
+        assert_eq!(manifest.provides.import_hosts, ["chub.ai"]);
+        assert_eq!(manifest.provides.functions, ["render"]);
     }
 
     #[test]

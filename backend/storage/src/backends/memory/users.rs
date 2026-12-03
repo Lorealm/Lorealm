@@ -92,7 +92,11 @@ impl UserStorage for MemoryStorage {
     }
 
     async fn delete_user(&self, id: Snowflake) -> Result<bool, StorageError> {
-        Ok(self.users.write().await.remove(&id).is_some())
+        let removed = self.users.write().await.remove(&id).is_some();
+        if removed {
+            self.forget_user(id).await;
+        }
+        Ok(removed)
     }
 
     async fn list_users(&self) -> Result<Vec<User>, StorageError> {
@@ -154,5 +158,73 @@ impl UserStorage for MemoryStorage {
             invite.uses = (invite.uses - 1).max(0);
         }
         Ok(())
+    }
+}
+
+impl MemoryStorage {
+    async fn forget_user(&self, id: Snowflake) {
+        macro_rules! drop_owned {
+            ($($map:ident.$owner:ident),*) => {$(
+                self.$map.write().await.retain(|_, row| row.$owner != id);
+            )*};
+        }
+        drop_owned!(
+            sessions.user_id,
+            personas.user_id,
+            persona_overrides.user_id,
+            secrets.user_id,
+            connection_profiles.user_id,
+            templates.owner_id,
+            user_widgets.user_id,
+            user_tools.user_id,
+            blueprints.owner_id,
+            modules.owner_id
+        );
+
+        let characters: Vec<Snowflake> = {
+            let characters = self.characters.read().await;
+            let owned = characters.values().filter(|c| c.user_id == id);
+            owned.map(|c| c.id).collect()
+        };
+        for character in characters {
+            self.characters.write().await.remove(&character);
+            self.character_versions
+                .write()
+                .await
+                .retain(|_, v| v.character_id != character);
+        }
+        self.lorebooks.write().await.retain(|_, b| b.owner_id != id);
+        self.lorebook_versions
+            .write()
+            .await
+            .retain(|_, v| v.snapshot.owner_id != id);
+        self.realms
+            .write()
+            .await
+            .retain(|_, r| r.realm.owner_id != id);
+        self.realm_versions
+            .write()
+            .await
+            .retain(|_, v| v.realm.owner_id != id);
+
+        self.user_roles.write().await.retain(|r| r.user_id != id);
+        self.tokenizer_shares
+            .write()
+            .await
+            .retain(|s| s.user_id != id);
+        self.enabled_lorebooks.write().await.remove(&id);
+        self.user_state.write().await.remove(&id);
+        self.user_plugins.write().await.remove(&id);
+        self.plugin_order.write().await.remove(&id);
+        self.plugin_data.write().await.retain(|k, _| k.0 != id);
+        self.plugin_settings.write().await.retain(|k, _| k.0 != id);
+        self.plugin_data_versions
+            .write()
+            .await
+            .retain(|k, _| k.0 != id);
+        self.plugin_logs.write().await.retain(|k, _| k.0 != id);
+        for invite in self.invites.write().await.values_mut() {
+            invite.created_by.take_if(|creator| *creator == id);
+        }
     }
 }

@@ -40,7 +40,7 @@ This crate's version is the plugin API version it targets. A server only runs pl
 
 ```toml
 [plugin]
-api = "0.1.0"
+api = "0.3.0"
 ```
 
 The API isn't stable before 1.0: each new version needs a rebuild against the matching release of this crate, and may need changes.
@@ -53,3 +53,36 @@ The API isn't stable before 1.0: each new version needs a rebuild against the ma
 - `bindings`: the generated bindings as they are, for anything the rest doesn't cover.
 
 For the plugin's frontend, [`@lorealm/plugin`](../js) has the types and docs for `lorealm.call` and `lorealm.on`, the other end of `Plugin::frontend` and `host::send_frontend`.
+
+## Settings
+
+You can provide a settings schema with a `settings.wtn` file. This lets users fill in settings in their interface.
+
+```wtn
+#inputs
+// Which service reads replies aloud.
+provider: enum("elevenlabs", "openai") = "elevenlabs"
+autoplay: bool = false
+speed: range(0.5, 2) = 1
+voice: string = "rachel"
+model: enum("tts-1", "tts-1-hd") = "tts-1"
+
+[
+  Tabs([
+    Tab("General", ["provider", Row(["autoplay", "speed"])])
+    Tab("Voice", [
+      {# if input:provider == "elevenlabs" #}
+        Group("ElevenLabs", ["voice"])
+      {# else #}
+        Group("OpenAI", ["model"])
+      {# endif #}
+    ])
+  ])
+]
+```
+
+A `settings.wtn` file also provides some utilities for formatting your settings page:
+- `Group(title, entries)`
+- `Row(entries)`
+- `Column(entries)`
+- `Tabs([Tab(title, entries), ...])`

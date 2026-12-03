@@ -5,6 +5,24 @@
 	import SettingsSection from '../SettingsSection.svelte';
 	import Field from '../Field.svelte';
 	import NumberField from '#lib/components/NumberInput.svelte';
+	import { useApi } from '#lib/api/client.js';
+	import { showToast } from '#lib/stores/errorToast.svelte.js';
+	import { showApiError } from '#lib/stores/errorActions.js';
+
+	const api = useApi();
+	let backingUp = $state(false);
+
+	async function backup() {
+		backingUp = true;
+		try {
+			const { name } = await api.backups.create();
+			showToast({ message: t.settings.server.backupDone({ name }), variant: 'success' });
+		} catch (e) {
+			showApiError(e);
+		} finally {
+			backingUp = false;
+		}
+	}
 
 	let draft = $state($state.snapshot(configStore.config!.storage));
 	let saveState = $state<SaveState>({ status: 'idle' });
@@ -130,6 +148,24 @@
 			<input type="text" bind:value={draft.cache.key_prefix} />
 		</Field>
 	{/if}
+
+	<h3>{t.settings.server.backups}</h3>
+	<Field label={t.settings.server.maxBackups} hint={t.settings.server.maxBackupsHint}>
+		<NumberField
+			value={draft.max_backups}
+			min={0}
+			onchange={(v) => v !== '' && (draft.max_backups = v)}
+		/>
+	</Field>
+	<p class="hint">{t.settings.server.backupHint}</p>
+	<button
+		type="button"
+		class="add"
+		disabled={!configStore.canEditServer || backingUp}
+		onclick={backup}
+	>
+		{backingUp ? t.settings.server.backingUp : t.settings.server.backupNow}
+	</button>
 </SettingsSection>
 
 <style>
@@ -163,6 +199,11 @@
 		align-items: center;
 		gap: var(--spacing-sm);
 		cursor: pointer;
+	}
+	.hint {
+		margin: 0;
+		color: var(--color-text-muted);
+		font-size: var(--font-size-xs);
 	}
 	.check span {
 		color: var(--color-text-secondary);

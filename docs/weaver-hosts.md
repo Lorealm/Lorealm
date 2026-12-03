@@ -213,8 +213,10 @@ per-message deltas and would freeze a stale copy into history.
 A member object carries `handle`, `name`, `kind` and `turn_order` over
 whatever that agent holds in `agents:<handle>` at the moment of evaluation, so
 a director weighting its cast reads `{{c.talkativeness}}` off the loop binding
-rather than rebuilding the pool key by hand. The engine's four fields are
-written last: a property named `name` cannot displace the display name.
+rather than rebuilding the pool key by hand. The engine's `handle`, `kind`
+and `turn_order` are written last. `name` is the exception: a name set in
+`agents:<handle>.name` (or through `char:name`, see below) replaces the
+agent's own, here and everywhere else the agent is named.
 
 `count`/`handles`/`names` stay because they answer the common questions without
 a loop. Note that only `members` is iterable — `{{cast:llm}}` is the group
@@ -237,6 +239,60 @@ when the director says so, so put it first and keep turn zero deterministic.
 `cast:`, `turn:` and `scenario:` are reserved in every host, the way `actor:` is — a state
 namespace cannot shadow them, and writing to one is an error rather than a
 write that goes nowhere.
+
+### `char:` and `user:`
+
+`char:` is the character being spoken as and `user:` the persona the user
+speaks as. Each key starts from a default taken from the card or persona, and
+any body may override it at any time. The card and persona themselves never
+change.
+
+| | Default |
+| --- | --- |
+| `char:name` | The agent's name, else the card's display name, else its name |
+| `char:description`, `char:personality`, `char:scenario` | The card's fields |
+| `char:system_prompt`, `char:post_history_instructions` | The card's fields |
+| `char:first_message` | The card's first greeting |
+| `char:example_messages` | The card's examples, an array of strings in order |
+| `char:injection` | The card's template injection |
+| `user:name` | The persona's display name, else its name |
+| `user:pseudonym`, `user:description` | The persona's fields, empty when unset |
+
+Overrides are ordinary state, so they follow swipes, branches and rewinds like
+any other write:
+
+- `char:` mirrors `agents:<handle>.*` of the acting agent. `char:mood` and
+  `self:mood` are the same value, and an agent property named `description`
+  overrides the card's description.
+- `user:` mirrors `agents:<handle>.*` of the player: the acting agent when it
+  is a player, otherwise the cast's first player. Every agent may read that
+  subtree, whatever its grants.
+- A body that runs for nobody — a director, a slash command — speaks as the
+  cast's first character, so `char:` there is that character.
+- Without an agent behind it, a scope keeps its overrides in a namespace of
+  its own name.
+
+The defaults reach every host that runs during a playthrough: context
+assembly, lorebooks, tools the model calls, script agents, a player's
+actions, run conditions, directors, widget renders and slash commands.
+`services/chat/identity.rs` loads them once per turn for the whole cast.
+
+Any key may be written, with any value but null. Deleting a key brings its
+default back; deleting a key that has no default removes it. A read-only
+profile refuses both, as it refuses any write.
+
+The context nodes read through the overrides, so `$[set_var("char:description",
+"...")]` changes the Character Definition node from the next assembly on. A
+block built from an override is stored verbatim in the prompt trace, since the
+card can no longer reproduce it. Names change wherever they are shown: speaker
+labels, `cast:`, `actor:name` and the chat itself take the new name from the
+next turn on, while earlier messages keep the name they were spoken under.
+
+In the lorebook engine both scopes are seeded with the values in effect and are
+writable under their own names. Once assembly is done, what it wrote is moved
+to where the scope lives.
+
+The `realm:` variables stay read-only.
 
 ## Running a body
 

@@ -14,9 +14,20 @@ pub struct StorageConfig {
     /// Whether to require postgres as fallback
     pub require_postgres_fallback: bool,
 
+    /// How many automatic backups to keep. Manual backups are not counted.
+    /// 0 keeps all of them.
+    #[serde(default = "default_max_backups")]
+    pub max_backups: usize,
+
     #[cfg(feature = "redis")]
     /// Optional caching configuration
     pub cache: Option<CacheConfig>,
+}
+
+pub const DEFAULT_MAX_BACKUPS: usize = 5;
+
+fn default_max_backups() -> usize {
+    DEFAULT_MAX_BACKUPS
 }
 
 impl Default for StorageConfig {
@@ -68,6 +79,16 @@ pub enum BackendConfig {
     },
 }
 
+impl BackendConfig {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Postgres { .. } => "postgres",
+            Self::Sqlite { .. } => "sqlite",
+            Self::Memory { .. } => "memory",
+        }
+    }
+}
+
 impl StorageConfig {
     /// Create a default config for single-user local deployment
     ///
@@ -81,6 +102,7 @@ impl StorageConfig {
             }],
             data_directory: PathBuf::from("data"),
             require_postgres_fallback: false,
+            max_backups: DEFAULT_MAX_BACKUPS,
             #[cfg(feature = "redis")]
             cache: None, // No cache for local single-user
         }
@@ -99,6 +121,7 @@ impl StorageConfig {
             }],
             data_directory: PathBuf::from("data"),
             require_postgres_fallback: true,
+            max_backups: DEFAULT_MAX_BACKUPS,
             #[cfg(feature = "redis")]
             cache: Some(CacheConfig {
                 redis_url: std::env::var("LOREALM_REDIS_URL")

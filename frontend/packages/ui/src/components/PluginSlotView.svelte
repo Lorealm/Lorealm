@@ -10,7 +10,8 @@
 		slot,
 		conversation = null,
 		message = null,
-		fill = false
+		fill = false,
+		insert
 	}: {
 		slot: PluginSlot;
 		/** The conversation the slot is showing, if the app is in one. */
@@ -19,6 +20,8 @@
 		message?: ConversationMessage | null;
 		/** Fill the parent, instead of growing to fit the content. */
 		fill?: boolean;
+		/** Types into the editor the slot sits beside, for `lorealm.insert`. */
+		insert?: (text: string) => void;
 	} = $props();
 
 	/**
@@ -45,6 +48,7 @@
 		{context}
 		{conversation}
 		message={message?.id ?? null}
+		{insert}
 	/>
 {:else}
 	<PluginFrame
@@ -56,5 +60,6 @@
 		message={message?.id ?? null}
 		{fill}
 		autoplay={slot.autoplay}
+		{insert}
 	/>
 {/if}

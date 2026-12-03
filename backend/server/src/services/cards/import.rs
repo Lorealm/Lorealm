@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::Utc;
 use lorealm_storage::{
     Storage,
-    models::{Snowflake, UserTool, UserWidget},
+    models::{Snowflake, UserTool, UserWidget, VersionedSaveMode},
 };
 use serde::{Deserialize, Serialize};
 
@@ -198,7 +198,9 @@ pub async fn import_attachments(
         }
         match lorebook_from_data(data, user_id, snowflake) {
             Some(book) => {
-                storage.save_lorebook(&book).await?;
+                storage
+                    .save_lorebook(&book, VersionedSaveMode::NewVersion)
+                    .await?;
                 report.created += 1;
                 lorebook_ids.push(book.id);
             }

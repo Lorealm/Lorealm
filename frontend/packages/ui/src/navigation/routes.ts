@@ -38,11 +38,16 @@ export type Route =
 	| { view: 'connections'; id?: Snowflake | typeof SECRETS }
 	| { view: 'studio'; section: StudioSection; id?: Snowflake }
 	| { view: 'plugins'; tab?: PluginsTab; id?: string }
+	/** A plugin's `tab` slot, by its key. */
+	| { view: 'plugin'; id: string }
 	| { view: 'settings'; scope: 'user'; section: UserSection; id?: string }
 	| { view: 'settings'; scope: 'server'; section: ServerSection };
 
 /** The top-level view a route belongs to. What the nav bar highlights. */
 export type ViewName = Route['view'];
+
+/** The views the app itself names, leaving out plugins' own tabs. */
+export type BuiltinView = Exclude<ViewName, 'plugin'>;
 
 export const HOME: Route = { view: 'write' };
 

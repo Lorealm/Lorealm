@@ -1,7 +1,11 @@
+use crate::models::extract_book_version;
 use async_trait::async_trait;
+use sqlx::Row;
 
 use crate::error::StorageError;
-use crate::models::{Lorebook, LorebookEntry, LorebookMetadata, LorebookVersionInfo, Snowflake};
+use crate::models::{
+    Lorebook, LorebookEntry, LorebookMetadata, LorebookVersionInfo, Snowflake, VersionedSaveMode,
+};
 use crate::storage::LorebookStorage;
 
 use super::PostgresStorage;
@@ -60,19 +64,34 @@ impl LorebookStorage for PostgresStorage {
         &self,
         user_id: Snowflake,
     ) -> Result<Vec<LorebookMetadata>, StorageError> {
-        let books = sqlx::query_as::<_, Lorebook>(
-            "SELECT id, owner_id, current_version_id, name, description, config_yaml,
-                    schema_version, created_at, updated_at
+        let rows = sqlx::query(
+            "SELECT id, owner_id, name, description,
+                    (SELECT COUNT(*) FROM lorebook_entries e
+                     WHERE e.lorebook_id = lorebooks.id) AS entry_count
              FROM lorebooks WHERE owner_id = $1 ORDER BY updated_at DESC",
         )
         .bind(user_id)
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(books.iter().map(LorebookMetadata::from).collect())
+        rows.iter()
+            .map(|row| {
+                Ok(LorebookMetadata {
+                    id: row.try_get("id")?,
+                    owner_id: row.try_get("owner_id")?,
+                    name: row.try_get("name")?,
+                    description: row.try_get("description")?,
+                    entry_count: row.try_get::<i64, _>("entry_count")? as usize,
+                })
+            })
+            .collect()
     }
 
-    async fn save_lorebook(&self, lorebook: &Lorebook) -> Result<Snowflake, StorageError> {
+    async fn save_lorebook(
+        &self,
+        lorebook: &Lorebook,
+        mode: VersionedSaveMode,
+    ) -> Result<Snowflake, StorageError> {
         let mut tx = self.pool.begin().await?;
 
         sqlx::query(
@@ -117,6 +136,54 @@ impl LorebookStorage for PostgresStorage {
             .await?;
         }
 
+        let snapshot = serde_json::to_value(lorebook)?;
+        let book_version = extract_book_version(&lorebook.config_yaml);
+
+        match mode {
+            VersionedSaveMode::NewVersion => {
+                let next_version_num: i32 = sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(version_num), 0) + 1
+                     FROM lorebook_versions WHERE lorebook_id = $1",
+                )
+                .bind(lorebook.id)
+                .fetch_one(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    "INSERT INTO lorebook_versions
+                        (id, lorebook_id, version_num, book_version, snapshot)
+                     VALUES ($1, $2, $3, $4, $5)",
+                )
+                .bind(lorebook.current_version_id)
+                .bind(lorebook.id)
+                .bind(next_version_num)
+                .bind(&book_version)
+                .bind(&snapshot)
+                .execute(&mut *tx)
+                .await?;
+            }
+            VersionedSaveMode::UpdateCurrent => {
+                let affected = sqlx::query(
+                    "UPDATE lorebook_versions SET book_version = $3, snapshot = $4
+                     WHERE id = $1 AND lorebook_id = $2",
+                )
+                .bind(lorebook.current_version_id)
+                .bind(lorebook.id)
+                .bind(&book_version)
+                .bind(&snapshot)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+
+                if affected == 0 {
+                    return Err(StorageError::NotFound(format!(
+                        "save_lorebook: version '{}' not found for in-place update",
+                        lorebook.current_version_id
+                    )));
+                }
+            }
+        }
+
         tx.commit().await?;
         Ok(lorebook.current_version_id)
     }
@@ -154,13 +221,14 @@ impl LorebookStorage for PostgresStorage {
             .get_lorebook_at_version(id, version_id)
             .await?
             .ok_or_else(|| {
-                StorageError::InvalidInput(format!(
+                StorageError::NotFound(format!(
                     "lorebook {id} has no version {version_id} to restore"
                 ))
             })?;
 
         restored.current_version_id = new_version_id;
-        self.save_lorebook(&restored).await
+        self.save_lorebook(&restored, VersionedSaveMode::NewVersion)
+            .await
     }
 
     async fn list_enabled_lorebooks(

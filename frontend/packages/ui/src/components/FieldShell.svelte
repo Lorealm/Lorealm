@@ -4,7 +4,9 @@
 	import type { Snippet } from 'svelte';
 	import { Maximize2 } from '@lucide/svelte';
 	import MaximizeOverlay from './MaximizeOverlay.svelte';
+	import PluginSlotView from './PluginSlotView.svelte';
 	import TokenBadge from './TokenBadge.svelte';
+	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 
 	let {
 		label,
@@ -13,7 +15,8 @@
 		maximizable = true,
 		fill = false,
 		actions,
-		editor
+		editor,
+		editorKind
 	}: {
 		label?: string;
 		/** Explanatory text behind a `?` next to the label. */
@@ -27,9 +30,38 @@
 		actions?: Snippet;
 		/** The editor itself. `fill` is true when it should stretch to fill the overlay. */
 		editor: Snippet<[boolean]>;
+		/** Lets plugins fill the full-screen margin, as `text_editor["<editorKind>"]`. */
+		editorKind?: string;
 	} = $props();
 
 	let maximized = $state(false);
+	let body = $state<HTMLElement | null>(null);
+
+	const slots = $derived(
+		maximized && editorKind ? pluginsStore.slots(`text_editor["${editorKind}"]`) : []
+	);
+
+	$effect(() => {
+		if (editorKind) void pluginsStore.load();
+	});
+
+	/** Types `text` at the editor's cursor, for a plugin in the margin. */
+	async function insert(text: string) {
+		const cm = body?.querySelector<HTMLElement>('.cm-editor');
+		if (cm) {
+			const { EditorView } = await import('@codemirror/view');
+			const view = EditorView.findFromDOM(cm);
+			if (!view || view.state.readOnly) return;
+			view.dispatch({ ...view.state.replaceSelection(text), scrollIntoView: true });
+			view.focus();
+			return;
+		}
+		const area = body?.querySelector('textarea');
+		if (!area || area.readOnly) return;
+		area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end');
+		area.dispatchEvent(new Event('input', { bubbles: true }));
+		area.focus();
+	}
 </script>
 
 <div class="field" class:fill>
@@ -74,8 +106,17 @@
 		{#snippet actions()}
 			{#if tokenText !== undefined}<TokenBadge text={tokenText} />{/if}
 		{/snippet}
-		<div class="overlayBody">
-			{@render editor(true)}
+		<div class="overlayRow" class:margin={slots.length > 0}>
+			<div class="overlayBody" bind:this={body}>
+				{@render editor(true)}
+			</div>
+			{#if slots.length > 0}
+				<aside class="plugins">
+					{#each slots as slot (slot.key)}
+						<PluginSlotView {slot} {insert} />
+					{/each}
+				</aside>
+			{/if}
 		</div>
 	</MaximizeOverlay>
 {/if}
@@ -147,13 +188,29 @@
 		color: var(--color-text-muted);
 		font-size: var(--font-size-sm);
 	}
-	.overlayBody {
+	.overlayRow {
 		flex: 1 1 auto;
+		min-height: 0;
+		display: grid;
+		grid-template-columns: 1fr minmax(0, var(--width-content-max)) 1fr;
+		grid-template-rows: minmax(0, 1fr);
+		gap: var(--spacing-lg);
+	}
+	.overlayRow.margin {
+		grid-template-columns: 1fr minmax(0, var(--width-content-max)) minmax(200px, 1fr);
+	}
+	.overlayBody {
+		grid-column: 2;
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		width: 100%;
-		max-width: var(--width-content-max);
-		margin: 0 auto;
+	}
+	.plugins {
+		grid-column: 3;
+		min-height: 0;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: var(--spacing-md);
 	}
 </style>

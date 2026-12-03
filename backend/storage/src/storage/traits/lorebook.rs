@@ -1,5 +1,7 @@
 use crate::error::StorageError;
-use crate::models::{Lorebook, LorebookMetadata, LorebookVersionInfo, Snowflake};
+use crate::models::{
+    Lorebook, LorebookMetadata, LorebookVersionInfo, Snowflake, VersionedSaveMode,
+};
 use async_trait::async_trait;
 
 #[async_trait]
@@ -21,9 +23,14 @@ pub trait LorebookStorage: Send + Sync {
         user_id: Snowflake,
     ) -> Result<Vec<LorebookMetadata>, StorageError>;
 
-    /// Create or update a lorebook. Always creates a new version row and
-    /// atomically updates the head + entry child tables to match.
-    async fn save_lorebook(&self, lorebook: &Lorebook) -> Result<Snowflake, StorageError>;
+    /// Create or update a lorebook. Writes the head + entry child tables and,
+    /// per `mode`, either appends a version or rewrites the current one.
+    /// Returns the version id.
+    async fn save_lorebook(
+        &self,
+        lorebook: &Lorebook,
+        mode: VersionedSaveMode,
+    ) -> Result<Snowflake, StorageError>;
 
     /// Hard-delete a lorebook
     async fn delete_lorebook(&self, id: Snowflake) -> Result<bool, StorageError>;
@@ -34,7 +41,8 @@ pub trait LorebookStorage: Send + Sync {
         id: Snowflake,
     ) -> Result<Vec<LorebookVersionInfo>, StorageError>;
 
-    /// Roll the head back to a prior version.
+    /// Roll the head back to a prior version by saving it as a new one.
+    /// Returns the new version id.
     async fn restore_lorebook_version(
         &self,
         id: Snowflake,

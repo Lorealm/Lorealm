@@ -1,5 +1,7 @@
 use lorealm_storage::models::Snowflake;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::services::{cards::export::ExportWarning, chat::ChatFormat};
 
 #[derive(serde::Deserialize)]
 pub struct GetConversationQuery {
@@ -45,4 +47,29 @@ pub struct SetAuthorNoteRequest {
 pub struct AgentStateQuery {
     /// Reconstruct state up to this message
     pub at: Option<Snowflake>,
+}
+
+#[derive(Deserialize)]
+pub struct RenameRequest {
+    /// Blank or `None` clears the title.
+    pub title: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    pub format: ChatFormat,
+}
+
+#[derive(Deserialize)]
+pub struct ImportChatRequest {
+    pub character_id: Snowflake,
+    pub format: ChatFormat,
+    /// The file's text.
+    pub content: String,
+}
+
+#[derive(Serialize)]
+pub struct ImportChatResponse {
+    pub id: Snowflake,
+    pub warnings: Vec<ExportWarning>,
 }

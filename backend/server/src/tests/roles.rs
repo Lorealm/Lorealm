@@ -2,7 +2,7 @@
 
 use lorealm_storage::{
     PermissionStorage, UserStorage,
-    models::{CreateRole, CreateUser, Snowflake},
+    models::{CreateUser, Snowflake, UpdateRole},
 };
 
 use crate::{
@@ -14,24 +14,19 @@ use crate::{
 /// Seeds the built-in roles the SQL migration would, and an administrator.
 async fn server() -> (Harness, Snowflake) {
     let h = Harness::new().await;
-    for (id, name, permissions, position) in [
-        (EVERYONE_ROLE_ID, "@everyone", Permissions::USE_PLUGINS, 0),
+    // The store seeds both built-ins; give them what these tests rely on.
+    for (id, permissions) in [
+        (EVERYONE_ROLE_ID, Permissions::USE_PLUGINS),
         (
             ADMINISTRATOR_ROLE_ID,
-            "Administrator",
             Permissions::ADMINISTRATOR | Permissions::BUILD_PLUGINS,
-            1000,
         ),
     ] {
-        h.store
-            .create_role(&CreateRole {
-                id,
-                name: name.into(),
-                permissions: permissions.bits(),
-                position,
-            })
-            .await
-            .unwrap();
+        let update = UpdateRole {
+            permissions: Some(permissions.bits()),
+            ..Default::default()
+        };
+        h.store.update_role(id, &update).await.unwrap();
     }
     let admin = user(&h, "admin").await;
     h.store

@@ -15,10 +15,10 @@ use lorealm_plugins::{
     ChatMessage, Finalizing, FrontendSlot, Generated, HostServices, HttpRequest, HttpResponse,
     Level, LoadedPlugin, LogEntry, LogSource, Manifest, Message, MessageRange, Persona, PluginHost,
     PluginInfo, PluginPackage, PromptAssembly, Role, ToolInvocation, ToolOutput, TurnEnded,
-    TurnStarted, UserInput, Verdict, Version, resolve,
+    TurnStarted, UserInput, Verdict, Version, load_after, resolve,
 };
 use lorealm_storage::{
-    Storage, StorageError,
+    BlobStore, Storage, StorageError,
     models::{
         ChatRole, PluginLog, PluginLogLevel, PluginLogSource, Snowflake, UserPlugin, is_identifier,
     },
@@ -76,8 +76,23 @@ pub struct InstalledPlugin {
     pub has_settings: bool,
     /// Where it may send requests.
     pub hosts: Vec<String>,
+    /// The hosts it imports characters and lorebooks from.
+    pub import_hosts: Vec<String>,
     /// Installed for development, so it can be reloaded from its folder.
     pub dev: bool,
+    /// Why this server can't load it, if it can't.
+    pub problem: Option<LoadProblem>,
+    /// The installed plugins it loads after, whatever the user's order.
+    pub load_after: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LoadProblem {
+    /// It was built for another plugin API.
+    Api { api: Version },
+    /// Anything else. The server log says what.
+    Broken,
 }
 
 /// A gate hook's refusal.
@@ -102,6 +117,7 @@ impl Refusal {
 pub struct PluginSettings {
     pub inputs: Vec<InputSpec>,
     pub values: serde_json::Map<String, serde_json::Value>,
+    pub layout: Option<Vec<settings::Item>>,
 }
 
 /// What a plugin's backend sent its frontend.
@@ -114,33 +130,83 @@ pub struct FrontendEvent {
     pub payload: serde_json::Value,
 }
 
-/// A user's mounted plugins, in load order.
+/// A user's mounted plugins.
 struct Mounted {
-    user_id: Snowflake,
-    plugins: Vec<(String, LoadedPlugin)>,
+    loaded: Arc<Loaded>,
+    /// Each loaded plugin's `[provides] import_hosts`.
+    importers: Vec<(String, Vec<String>)>,
     last_used: Instant,
+}
+
+/// One user's loaded plugins
+struct Loaded {
+    user_id: Snowflake,
     logs: Arc<PluginLogs>,
+    plugins: std::sync::Mutex<Vec<(String, Arc<Mutex<LoadedPlugin>>)>>,
+    /// What plugins emitted while answering function calls.
+    emitted: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 /// One user's mount slot: `None` until their plugins are first needed.
 type Slot = Arc<Mutex<Option<Mounted>>>;
 
+impl Loaded {
+    fn get(&self, handle: &str) -> Option<Arc<Mutex<LoadedPlugin>>> {
+        let plugins = self.plugins.lock().expect("plugin list lock poisoned");
+        let (_, plugin) = plugins.iter().find(|(h, _)| h == handle)?;
+        Some(Arc::clone(plugin))
+    }
+
+    fn handles(&self) -> Vec<String> {
+        let plugins = self.plugins.lock().expect("plugin list lock poisoned");
+        plugins.iter().map(|(h, _)| h.clone()).collect()
+    }
+
+    fn take_emitted(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.emitted.lock().expect("emitted lock poisoned"))
+    }
+
+    async fn run<T>(
+        &self,
+        handle: &str,
+        plugin: &mut LoadedPlugin,
+        op: impl AsyncFnOnce(&mut LoadedPlugin) -> Result<T, lorealm_plugins::PluginError>,
+    ) -> Result<T, String> {
+        let err = match op(plugin).await {
+            Ok(value) => return Ok(value),
+            Err(err) => err,
+        };
+
+        if !matches!(err, lorealm_plugins::PluginError::Call(_)) {
+            tracing::warn!(plugin = handle, user_id = %self.user_id, error = %err, "plugin crashed and was unloaded");
+            let message =
+                "Plugin stopped after a crash. It will load again the next time your plugins load.";
+            self.logs
+                .host(self.user_id, handle, Level::Warn, message.into())
+                .await;
+            self.plugins
+                .lock()
+                .expect("plugin list lock poisoned")
+                .retain(|(h, _)| h != handle);
+        }
+
+        Err(err.to_string())
+    }
+}
+
 impl Mounted {
     /// Runs `op` against `handle`'s plugin, then delivers the events it
     /// emitted.
+    #[tracing::instrument(level = "debug", name = "plugin.call", skip_all, fields(plugin = handle))]
     async fn call<T>(
         &mut self,
         handle: &str,
         op: impl AsyncFnOnce(&mut LoadedPlugin) -> Result<T, lorealm_plugins::PluginError>,
     ) -> Result<T, String> {
         self.last_used = Instant::now();
-        let Some(i) = self.plugins.iter().position(|(h, _)| h == handle) else {
-            return Err(format!("plugin `{handle}` is not loaded"));
-        };
-        let value = self.run(i, op).await?;
-        let emitted = self.plugins[i].1.take_emitted();
+        let (result, emitted) = self.run(handle, op).await;
         self.deliver(emitted).await;
-        Ok(value)
+        result
     }
 
     /// Hands `value` to each plugin in load order, each seeing the last one's
@@ -155,8 +221,7 @@ impl Mounted {
             T,
         ) -> Result<ControlFlow<B, T>, lorealm_plugins::PluginError>,
     ) -> Result<T, B> {
-        let handles: Vec<String> = self.plugins.iter().map(|(h, _)| h.clone()).collect();
-        for handle in handles {
+        for handle in self.loaded.handles() {
             let input = value.clone();
             match self
                 .call(&handle, async |p| op(&handle, p, input).await)
@@ -173,8 +238,13 @@ impl Mounted {
     /// Lets each plugin in `slot` flush with `shutdown`, then empties it.
     async fn shut_down(slot: &mut Option<Mounted>) {
         if let Some(mounted) = slot.as_mut() {
-            // Dependents first, so a plugin's dependencies outlive it.
-            mounted.plugins.reverse();
+            mounted
+                .loaded
+                .plugins
+                .lock()
+                .expect("plugin list lock poisoned")
+                .reverse();
+
             let _: Result<_, Infallible> = mounted
                 .pipe((), async move |_, p, ()| {
                     p.shutdown().await?;
@@ -190,62 +260,46 @@ impl Mounted {
     async fn deliver(&mut self, emitted: Vec<(String, String)>) {
         let mut queue: VecDeque<_> = emitted.into_iter().map(|e| (e, 1)).collect();
         while let Some(((topic, payload), depth)) = queue.pop_front() {
-            let mut i = 0;
-            while i < self.plugins.len() {
-                let count = self.plugins.len();
+            for handle in self.loaded.handles() {
                 let (t, p) = (topic.clone(), payload.clone());
-                let _ = self
-                    .run(i, async move |plugin| plugin.custom_event(t, p).await)
+                let (_, emitted) = self
+                    .run(&handle, async move |plugin| plugin.custom_event(t, p).await)
                     .await;
-                // It crashed and was removed.
-                if self.plugins.len() < count {
-                    continue;
-                }
-                let emitted = self.plugins[i].1.take_emitted();
                 if depth < MAX_EVENT_DEPTH {
                     queue.extend(emitted.into_iter().map(|e| (e, depth + 1)));
                 } else if !emitted.is_empty() {
                     let message = format!(
                         "Dropped the events it emitted: a chain of events stops at {MAX_EVENT_DEPTH}."
                     );
-                    let handle = &self.plugins[i].0;
-                    self.logs
-                        .host(self.user_id, handle, Level::Warn, message)
+                    let logs = &self.loaded.logs;
+                    logs.host(self.loaded.user_id, &handle, Level::Warn, message)
                         .await;
                 }
-                i += 1;
             }
         }
     }
 
-    /// Runs `op` against the `i`th plugin. A plugin whose call trapped (f.ex.
-    /// timed out) can't be entered again, so it is unmounted until the user's
-    /// plugins next load.
+    /// Runs `op` against `handle`'s plugin.
     async fn run<T>(
-        &mut self,
-        i: usize,
+        &self,
+        handle: &str,
         op: impl AsyncFnOnce(&mut LoadedPlugin) -> Result<T, lorealm_plugins::PluginError>,
-    ) -> Result<T, String> {
-        let handle = self.plugins[i].0.clone();
-        // On failure, the plugin crate logged why.
-        let err = match op(&mut self.plugins[i].1).await {
-            Ok(value) => return Ok(value),
-            Err(err) => err,
+    ) -> (Result<T, String>, Vec<(String, String)>) {
+        let Some(plugin) = self.loaded.get(handle) else {
+            return (Err(format!("plugin `{handle}` is not loaded")), Vec::new());
         };
-        if !matches!(err, lorealm_plugins::PluginError::Call(_)) {
-            let message =
-                "Plugin stopped after a crash. It will load again the next time your plugins load.";
-            self.logs
-                .host(self.user_id, &handle, Level::Warn, message.into())
-                .await;
-            self.plugins.remove(i);
-        }
-        Err(err.to_string())
+        let mut plugin = plugin.lock().await;
+        let result = self.loaded.run(handle, &mut plugin, op).await;
+        let mut emitted = plugin.take_emitted();
+        drop(plugin);
+        emitted.extend(self.loaded.take_emitted());
+        (result, emitted)
     }
 }
 
 pub struct PluginService {
     storage: Arc<dyn Storage>,
+    blob: Arc<dyn BlobStore>,
     state: Arc<StateService>,
     host: Arc<PluginHost>,
     logs: Arc<PluginLogs>,
@@ -273,6 +327,7 @@ pub struct PluginService {
 impl PluginService {
     pub fn new(
         storage: Arc<dyn Storage>,
+        blob: Arc<dyn BlobStore>,
         snowflake: Arc<SnowflakeService>,
         state: Arc<StateService>,
         connection: Arc<ConnectionService>,
@@ -280,6 +335,7 @@ impl PluginService {
         dir: PathBuf,
     ) -> Self {
         Self {
+            blob,
             logs: Arc::new(PluginLogs {
                 storage: Arc::clone(&storage),
                 snowflake,
@@ -321,38 +377,148 @@ impl PluginService {
         let enabled = self.storage.list_user_plugins(user_id).await?;
 
         let mut installed = Vec::new();
-        for handle in self.installed_handles() {
+        let mut manifests = Vec::new();
+
+        for handle in self.preferred_order(user_id, &enabled).await? {
             let Some(version) = self.shown_version(&enabled, &handle) else {
                 continue;
             };
+
             match self.package(&handle, &version).await {
-                Ok(package) => installed.push(InstalledPlugin {
-                    enabled: enabled.iter().any(|p| p.handle == handle),
-                    latest: self.latest(&handle),
-                    info: package.manifest.plugin.clone(),
-                    slots: usable_slots(&package.manifest, allow_unsafe)
-                        .cloned()
-                        .collect(),
-                    api_keys: package.manifest.definitions.api_keys.clone(),
-                    hosts: package.manifest.network.hosts.clone(),
-                    dev: self.is_dev(&handle, &version),
-                    has_settings: self
-                        .version_dir(&handle, &version)
-                        .join(&package.manifest.structure.settings)
-                        .is_file(),
-                }),
-                Err(err) => tracing::warn!(%handle, error = %err, "skipping plugin"),
+                Ok(package) => {
+                    manifests.push((installed.len(), Arc::clone(&package)));
+                    installed.push(InstalledPlugin {
+                        enabled: enabled.iter().any(|p| p.handle == handle),
+                        latest: self.latest(&handle),
+                        info: package.manifest.plugin.clone(),
+                        slots: usable_slots(&package.manifest, allow_unsafe)
+                            .cloned()
+                            .collect(),
+                        api_keys: package.manifest.definitions.api_keys.clone(),
+                        hosts: package.manifest.network.hosts.clone(),
+                        import_hosts: package.manifest.provides.import_hosts.clone(),
+                        dev: self.is_dev(&handle, &version),
+                        has_settings: self
+                            .version_dir(&handle, &version)
+                            .join(&package.manifest.structure.settings)
+                            .is_file(),
+                        problem: None,
+                        load_after: Vec::new(),
+                    });
+                }
+
+                Err(err) => {
+                    tracing::warn!(%handle, error = %err, "failed to load plugin");
+                    let enabled = enabled.iter().any(|p| p.handle == handle);
+                    installed.push(self.unloadable(handle, version, enabled, err));
+                }
             }
         }
+
+        let refs: Vec<&Manifest> = manifests.iter().map(|(_, p)| &p.manifest).collect();
+        for ((i, _), before) in manifests.iter().zip(load_after(&refs)) {
+            let mut before: Vec<usize> = before.into_iter().collect();
+            before.sort();
+            installed[*i].load_after = before
+                .into_iter()
+                .map(|j| refs[j].plugin.handle.clone())
+                .collect();
+        }
         Ok(installed)
+    }
+
+    async fn preferred_order(
+        &self,
+        user_id: Snowflake,
+        enabled: &[UserPlugin],
+    ) -> Result<Vec<String>, PluginError> {
+        let installed: Vec<String> = self
+            .installed_handles()
+            .into_iter()
+            .filter(|h| self.shown_version(enabled, h).is_some())
+            .collect();
+
+        let mut order: Vec<String> = self
+            .storage
+            .list_plugin_order(user_id)
+            .await?
+            .into_iter()
+            .filter(|h| installed.contains(h))
+            .collect();
+
+        let unplaced: Vec<String> = installed
+            .into_iter()
+            .filter(|h| !order.contains(h))
+            .collect();
+
+        order.extend(unplaced);
+
+        Ok(order)
+    }
+
+    /// The listing of a plugin that failed to load
+    fn unloadable(
+        &self,
+        handle: String,
+        version: Version,
+        enabled: bool,
+        err: PluginError,
+    ) -> InstalledPlugin {
+        let problem = match err {
+            PluginError::Invalid(_, lorealm_plugins::PluginError::Api { plugin }) => {
+                LoadProblem::Api { api: plugin }
+            }
+            _ => LoadProblem::Broken,
+        };
+
+        let manifest = Manifest::from_dir(&self.version_dir(&handle, &version)).ok();
+
+        let (mut info, hosts, import_hosts) = match manifest {
+            Some(m) => (m.plugin, m.network.hosts, m.provides.import_hosts),
+            None => {
+                let info = PluginInfo {
+                    name: handle.clone(),
+                    handle: String::new(),
+                    description: String::new(),
+                    tags: Vec::new(),
+                    author: String::new(),
+                    version: version.clone(),
+                    api: lorealm_plugins::API_VERSION,
+                    permissions: Vec::new(),
+                };
+                (info, Vec::new(), Vec::new())
+            }
+        };
+
+        let dev = self.is_dev(&handle, &version);
+        let latest = self.latest(&handle);
+
+        info.handle = handle;
+        info.version = version;
+
+        InstalledPlugin {
+            info,
+            enabled,
+            latest,
+            slots: Vec::new(),
+            api_keys: Vec::new(),
+            has_settings: false,
+            hosts,
+            import_hosts,
+            dev,
+            problem: Some(problem),
+            load_after: Vec::new(),
+        }
     }
 
     pub async fn enable(&self, user_id: Snowflake, handle: &str) -> Result<(), PluginError> {
         let version = self
             .latest(handle)
             .ok_or_else(|| PluginError::NotFound(handle.to_owned()))?;
+
         let package = self.package(handle, &version).await?;
         let enabled = self.storage.list_user_plugins(user_id).await?;
+
         if enabled.iter().any(|p| p.handle == handle) {
             return Ok(());
         }
@@ -374,6 +540,10 @@ impl PluginService {
         self.storage
             .enable_user_plugin(user_id, handle, &version.to_string())
             .await?;
+        // Load it where the user placed it, not last.
+        let enabled = self.storage.list_user_plugins(user_id).await?;
+        let order = self.preferred_order(user_id, &enabled).await?;
+        self.storage.set_user_plugin_order(user_id, &order).await?;
         self.unmount(user_id).await;
         Ok(())
     }
@@ -433,6 +603,7 @@ impl PluginService {
             .await?;
         self.unmount(user_id).await;
         self.collect(handle).await;
+        tracing::info!(plugin = handle, version = %target, %user_id, "plugin enabled");
         Ok(())
     }
 
@@ -455,29 +626,27 @@ impl PluginService {
         self.storage.disable_user_plugin(user_id, handle).await?;
         self.unmount(user_id).await;
         self.collect(handle).await;
+        tracing::info!(plugin = handle, %user_id, "plugin disabled");
         Ok(())
     }
 
-    /// Sets the user's load order. Manifest constraints still take precedence.
+    /// Sets the order of the user's installed plugins, enabled or not.
+    /// Manifest constraints still take precedence when loading.
     pub async fn set_order(
         &self,
         user_id: Snowflake,
         handles: Vec<String>,
     ) -> Result<(), PluginError> {
-        let mut enabled: Vec<String> = self
-            .storage
-            .list_user_plugins(user_id)
-            .await?
-            .into_iter()
-            .map(|p| p.handle)
-            .collect();
+        let enabled = self.storage.list_user_plugins(user_id).await?;
+        let mut listed = self.preferred_order(user_id, &enabled).await?;
         let mut given = handles.clone();
-        enabled.sort();
+        listed.sort();
         given.sort();
-        if enabled != given {
+        if listed != given {
             return Err(PluginError::InvalidOrder);
         }
 
+        self.storage.set_plugin_order(user_id, &handles).await?;
         self.storage
             .set_user_plugin_order(user_id, &handles)
             .await?;
@@ -491,6 +660,7 @@ impl PluginService {
         self.vocabulary_with(user_id, &[]).await
     }
 
+    #[tracing::instrument(level = "debug", name = "plugin.vocabulary", skip_all)]
     pub async fn vocabulary_with(
         &self,
         user_id: Snowflake,
@@ -506,7 +676,15 @@ impl PluginService {
             .await
             .unwrap_or_default();
         let guard = slot.lock().await;
-        let plugins = guard.as_ref().map_or(&[][..], |m| m.plugins.as_slice());
+        let mut plugins = Vec::new();
+        if let Some(mounted) = guard.as_ref() {
+            for handle in mounted.loaded.handles() {
+                if let Some(plugin) = mounted.loaded.get(&handle) {
+                    let registrations = plugin.lock().await.registrations().clone();
+                    plugins.push((handle, registrations));
+                }
+            }
+        }
         if plugins.is_empty() && modules.is_empty() {
             return None;
         }
@@ -522,7 +700,7 @@ impl PluginService {
                 ))
             })
             .collect();
-        Some(UserVocabulary::new(Arc::clone(&slot), plugins, &infos).with_modules(modules))
+        Some(UserVocabulary::new(Arc::clone(&slot), &plugins, &infos).with_modules(modules))
     }
 
     /// A frontend entry the plugin declared, if the user has it enabled.
@@ -572,7 +750,7 @@ impl PluginService {
         let mut guard = slot.lock().await;
         let mounted = guard
             .as_mut()
-            .filter(|m| m.plugins.iter().any(|(h, _)| h == handle))
+            .filter(|m| m.loaded.get(handle).is_some())
             .ok_or_else(|| PluginError::NotFound(handle.to_owned()))?;
         let args = args.to_string();
         let (conversation, message) = (conversation.map(|id| id.0), message.map(|id| id.0));
@@ -585,6 +763,29 @@ impl PluginService {
             .map_err(|e| PluginError::CallFailed(handle.to_owned(), e))?;
         serde_json::from_str(&json)
             .map_err(|_| PluginError::CallFailed(handle.to_owned(), "returned invalid JSON".into()))
+    }
+
+    pub async fn import(
+        &self,
+        user_id: Snowflake,
+        url: &str,
+    ) -> Option<Result<Vec<u8>, PluginError>> {
+        let slot = self.mount(user_id).await;
+        let mut guard = slot.lock().await;
+        let mounted = guard.as_mut()?;
+        let handle = mounted
+            .importers
+            .iter()
+            .find(|(_, hosts)| lorealm_plugins::host_allowed(hosts, url))?
+            .0
+            .clone();
+        let url = url.to_owned();
+        Some(
+            mounted
+                .call(&handle, async |p| p.call_import(url).await)
+                .await
+                .map_err(|e| PluginError::CallFailed(handle, e)),
+        )
     }
 
     /// What the user's plugins send their frontends from now on. Events
@@ -634,8 +835,23 @@ impl PluginService {
         };
         Ok(PluginSettings {
             inputs: inputs.iter().map(InputSpec::of).collect(),
+            layout: settings::layout(&source, &values, &keys).map_err(invalid)?,
             values,
         })
+    }
+
+    pub async fn settings_layout(
+        &self,
+        user_id: Snowflake,
+        handle: &str,
+        draft: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Vec<settings::Item>>, PluginError> {
+        let Some(source) = self.settings_source(user_id, handle).await? else {
+            return Ok(None);
+        };
+        let keys = self.keys(user_id).await?;
+        settings::layout(&source, &draft, &keys)
+            .map_err(|reason| PluginError::InvalidSettings(handle.to_owned(), reason))
     }
 
     /// Saves the user's settings for `handle`, if they fit what it asks for.
@@ -657,13 +873,13 @@ impl PluginService {
         // A plugin that isn't loaded reads them when it next loads.
         if let Some(slot) = self.mounted.get(&user_id).map(|s| Arc::clone(s.value())) {
             let handle = handle.to_owned();
-            tokio::spawn(async move {
+            tokio::spawn(tracing::Instrument::in_current_span(async move {
                 if let Some(mounted) = slot.lock().await.as_mut() {
                     let _ = mounted
                         .call(&handle, async move |p| p.settings_changed().await)
                         .await;
                 }
-            });
+            }));
         }
         Ok(())
     }
@@ -942,6 +1158,7 @@ impl PluginService {
 
     /// The user's mount slot, filled on first use. A plugin that fails to
     /// load is logged and left out.
+    #[tracing::instrument(level = "debug", name = "plugin.mount", skip_all, fields(%user_id))]
     async fn mount(&self, user_id: Snowflake) -> Slot {
         let slot = Arc::clone(self.mounted.entry(user_id).or_default().value());
         let mut guard = slot.lock().await;
@@ -997,16 +1214,26 @@ impl PluginService {
         key_types.dedup();
         let key_types = Arc::new(key_types);
 
-        let mut plugins = Vec::new();
+        let mounted = Arc::new(Loaded {
+            user_id,
+            logs: Arc::clone(&self.logs),
+            plugins: Default::default(),
+            emitted: Default::default(),
+        });
+
+        let mut importers: Vec<(String, Vec<String>)> = Vec::new();
         for package in loaded {
             let handle = package.manifest.plugin.handle.clone();
+
             let settings = self
                 .version_dir(&handle, &package.manifest.plugin.version)
                 .join(&package.manifest.structure.settings);
+
             let services = Arc::new(UserServices {
                 user_id,
                 handle: handle.clone(),
                 storage: Arc::clone(&self.storage),
+                blob: Arc::clone(&self.blob),
                 state: Arc::clone(&self.state),
                 logs: Arc::clone(&self.logs),
                 settings: tokio::fs::read_to_string(settings).await.ok(),
@@ -1017,22 +1244,48 @@ impl PluginService {
                 http: self.http.clone(),
                 user_agent: fetch::user_agent(&handle, &package.manifest.plugin.version),
                 frontend: self.frontend.clone(),
+                loaded: Arc::downgrade(&mounted),
             });
-            // On failure, the plugin crate logged why.
-            let Ok(mut plugin) = self.host.instantiate(package, services).await else {
-                continue;
+
+            let mut plugin = match self.host.instantiate(package, services).await {
+                Ok(plugin) => plugin,
+                Err(err) => {
+                    tracing::warn!(plugin = %handle, %user_id, error = %err, "plugin failed to start");
+                    continue;
+                }
             };
+
             let version = package.manifest.plugin.version.to_string();
+
             if self.upgrade(user_id, &handle, &version, &mut plugin).await {
-                plugins.push((handle, plugin));
+                let hosts = &package.manifest.provides.import_hosts;
+                for host in hosts {
+                    if let Some((first, _)) = importers.iter().find(|(_, h)| h.contains(host)) {
+                        let message = format!(
+                            "The Plugin `{first}` already defines `{host}`, and is higher in the load order than this Plugin. This means imports will never reach this Plugin."
+                        );
+                        self.logs.host(user_id, &handle, Level::Warn, message).await;
+                    }
+                }
+
+                if !hosts.is_empty() {
+                    importers.push((handle.clone(), hosts.clone()));
+                }
+
+                mounted
+                    .plugins
+                    .lock()
+                    .expect("plugin list lock poisoned")
+                    .push((handle, Arc::new(Mutex::new(plugin))));
             }
         }
+        // Like the events `upgrade` emits, these are dropped.
+        mounted.take_emitted();
 
         *guard = Some(Mounted {
-            user_id,
-            plugins,
+            loaded: mounted,
+            importers,
             last_used: Instant::now(),
-            logs: Arc::clone(&self.logs),
         });
         drop(guard);
         slot
@@ -1103,7 +1356,7 @@ impl PluginService {
                 .lock()
                 .await
                 .as_ref()
-                .is_some_and(|m| m.plugins.iter().any(|(h, _)| h == handle));
+                .is_some_and(|m| m.loaded.get(handle).is_some());
             if runs {
                 self.unmount(user_id).await;
             }
@@ -1146,7 +1399,7 @@ impl PluginService {
         }
 
         let host = Arc::clone(&self.host);
-        let package = tokio::task::spawn_blocking(move || host.compile(&dir))
+        let package = crate::telemetry::spawn_blocking(move || host.compile(&dir))
             .await
             .expect("plugin compilation should not panic")
             .map_err(|err| PluginError::Invalid(handle.to_owned(), err))?;
@@ -1230,6 +1483,7 @@ struct UserServices {
     user_id: Snowflake,
     handle: String,
     storage: Arc<dyn Storage>,
+    blob: Arc<dyn BlobStore>,
     state: Arc<StateService>,
     logs: Arc<PluginLogs>,
     /// The plugin's `settings.wtn`, if it has one.
@@ -1245,6 +1499,8 @@ struct UserServices {
     /// Sent with its requests unless they set their own.
     user_agent: String,
     frontend: broadcast::Sender<FrontendEvent>,
+    /// The user's loaded plugins, for `call_function`.
+    loaded: Weak<Loaded>,
 }
 
 impl UserServices {
@@ -1364,6 +1620,17 @@ impl HostServices for UserServices {
         Ok(())
     }
 
+    async fn store_image(&self, bytes: Vec<u8>) -> Result<String, String> {
+        if crate::util::image_type(&bytes).is_none() {
+            return Err("only PNG, JPEG, WebP and GIF images can be stored".into());
+        }
+        self.blob
+            .put(&bytes)
+            .await
+            .map(|id| id.to_uri())
+            .map_err(|err| self.storage_error(err))
+    }
+
     /// Runs one completion through the user's profile. Nothing is saved.
     async fn generate(
         &self,
@@ -1412,6 +1679,37 @@ impl HostServices for UserServices {
 
     async fn log(&self, entries: Vec<LogEntry>) {
         self.logs.write(self.user_id, &self.handle, entries).await;
+    }
+
+    async fn call_function(
+        &self,
+        provider: String,
+        name: String,
+        args: String,
+        conversation: Option<i64>,
+    ) -> Result<String, String> {
+        let not_loaded = || format!("plugin `{provider}` is not loaded");
+        let loaded = self.loaded.upgrade().ok_or_else(not_loaded)?;
+        let plugin = loaded.get(&provider).ok_or_else(not_loaded)?;
+        // Taken means it's further up this call; waiting would deadlock.
+        let Ok(mut plugin) = plugin.try_lock() else {
+            return Err(format!(
+                "plugin `{provider}` is already running: it called this plugin, directly or through others"
+            ));
+        };
+        let caller = self.handle.clone();
+        let result = loaded
+            .run(&provider, &mut plugin, async |p| {
+                p.call_function(caller, name, args, conversation).await
+            })
+            .await;
+        let emitted = plugin.take_emitted();
+        loaded
+            .emitted
+            .lock()
+            .expect("emitted lock poisoned")
+            .extend(emitted);
+        result
     }
 }
 

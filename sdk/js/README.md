@@ -19,13 +19,29 @@ entry = "panel.html"  # relative to `frontend/`
 title = "Reply count"
 ```
 
-| `slot`      | Where                                                       | Context            |
-| ----------- | ----------------------------------------------------------- | ------------------ |
-| `inspector` | A panel in the sidebar                                      | `InspectorContext` |
-| `composer`  | Above the input box                                         | `ComposerContext`  |
-| `message`   | Under the latest message, or each one with `mode = "every"` | `MessageContext`   |
+| `slot`             | Where                                                       | Context             |
+| ------------------ | ----------------------------------------------------------- | ------------------- |
+| `inspector`        | A panel in the sidebar                                      | `InspectorContext`  |
+| `composer`         | Above the input box                                         | `ComposerContext`   |
+| `message`          | Under the latest message, or each one with `mode = "every"` | `MessageContext`    |
+| `profile`          | Under the stats on the user's profile                       | `ProfileContext`    |
+| `tab`              | A full page with its own button in the navigation bar       | `TabContext`        |
+| `text_editor["…"]` | The margin of a full-screen editor                          | `TextEditorContext` |
 
 The context holds the open conversation and, for `message` slots, the message.
+
+A `text_editor` slot names its editor: `character`, `persona`, `lorebook`, `template`, `tool` or `module`. Its `lorealm.insert(text)` types into the editor at the cursor:
+
+```toml
+[[frontend.slots]]
+slot = 'text_editor["lorebook"]'
+entry = "macros.html"
+title = "Macros"
+```
+
+```html
+<button onclick="lorealm.insert('{{char:name}}')">{{char:name}}</button>
+```
 
 ## Frames
 

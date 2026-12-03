@@ -7,6 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use lorealm_storage::models::Snowflake;
+use tracing::Instrument;
 use weaver_lang::ast::template::NodeKind;
 
 use crate::{
@@ -94,7 +95,9 @@ fn resolve_nodes<'a>(
             match &node.content {
                 NodeContent::Text { content, role } => out.push(TracedBlock {
                     block: {
-                        let (text, content_ref) = render_text(&node.title, content, ctx);
+                        let (text, content_ref) =
+                            tracing::debug_span!("context.text", node = %node.id)
+                                .in_scope(|| render_text(content, ctx));
                         ResolvedBlock::atomic(role.clone(), text, content_ref)
                     },
                     origin: BlockOrigin {
@@ -120,7 +123,19 @@ fn resolve_nodes<'a>(
                         source_id: source_id.clone(),
                         node_id: node_id.clone(),
                     };
-                    for block in resolver.resolve(node_id, settings, ctx).await? {
+                    let span = tracing::debug_span!(
+                        "context.source",
+                        source = %source_id,
+                        slot = %node_id,
+                        node = %node.id,
+                        blocks = tracing::field::Empty,
+                    );
+                    let blocks = resolver
+                        .resolve(node_id, settings, ctx)
+                        .instrument(span.clone())
+                        .await?;
+                    span.record("blocks", blocks.len());
+                    for block in blocks {
                         out.push(TracedBlock {
                             block,
                             origin: BlockOrigin {
@@ -141,7 +156,13 @@ fn resolve_nodes<'a>(
                 } => {
                     let mut child_path = path.to_vec();
                     child_path.push(node.id);
-                    let child_blocks = resolve_nodes(children, registry, ctx, child_path).await?;
+                    let child_blocks = resolve_nodes(children, registry, ctx, child_path)
+                        .instrument(tracing::debug_span!(
+                            "context.group",
+                            node = %node.id,
+                            children = children.len()
+                        ))
+                        .await?;
                     out.extend(apply_wrap(
                         node,
                         &path,
@@ -154,15 +175,17 @@ fn resolve_nodes<'a>(
             }
         }
 
-        for block in out.iter_mut() {
-            apply_variables(&mut block.block.content, ctx);
-        }
+        tracing::debug_span!("context.substitute", blocks = out.len()).in_scope(|| {
+            for block in out.iter_mut() {
+                apply_variables(&mut block.block.content, ctx);
+            }
+        });
 
         Ok(out)
     })
 }
 
-fn render_text(title: &str, content: &str, ctx: &ResolveContext) -> (String, ContentRef) {
+fn render_text(content: &str, ctx: &ResolveContext) -> (String, ContentRef) {
     let mut host = WeaverHost::builder()
         .profile(WeaverProfile::TemplateText)
         .pool(Arc::new(Mutex::new(ctx.state.persistent.clone())))
@@ -181,7 +204,7 @@ fn render_text(title: &str, content: &str, ctx: &ResolveContext) -> (String, Con
     match run(content) {
         Ok(text) => (text, expansions(content, run)),
         Err(e) => {
-            tracing::warn!("template text node '{title}' kept as written: {e}");
+            tracing::warn!("a template text node failed to evaluate and was kept as written: {e}");
             (content.to_string(), ContentRef::Verbatim)
         }
     }

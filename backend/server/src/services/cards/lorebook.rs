@@ -134,7 +134,7 @@ pub(crate) fn convert_character_book(
     let config_yaml = match serde_yaml::to_string(&config) {
         Ok(yaml) => yaml,
         Err(e) => {
-            tracing::warn!("character book '{name}' produced unserializable config: {e}");
+            tracing::warn!("a character book produced an unserializable config: {e}");
             return None;
         }
     };
@@ -172,7 +172,7 @@ pub(crate) fn convert_character_book(
         Lorebook {
             id: lorebook_id,
             owner_id,
-            current_version_id: lorebook_id, // placeholder
+            current_version_id: snowflake.generate(),
             name,
             description,
             config_yaml,
@@ -257,7 +257,7 @@ fn convert_entry(
     match context_weaver::Entry::parse(&source, None) {
         Ok(_) => Some((meta.id, source)),
         Err(e) => {
-            tracing::warn!("dropping imported lorebook entry '{}': {e}", meta.name);
+            tracing::warn!(entry = %meta.id, "dropping an imported lorebook entry: {e}");
             None
         }
     }
@@ -684,7 +684,7 @@ pub fn lorebook_from_data(
     Some(Lorebook {
         id,
         owner_id,
-        current_version_id: id, // placeholder while versioning is dormant
+        current_version_id: snowflake.generate(),
         name: data.name.clone(),
         description: data.description.clone(),
         config_yaml: data.config_yaml.clone(),

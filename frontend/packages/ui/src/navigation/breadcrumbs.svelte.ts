@@ -93,6 +93,11 @@ export function crumbsFor(route: Route): Crumb[] {
 			return [plugins, { label: plugin?.name ?? PENDING }];
 		}
 
+		case 'plugin': {
+			const slot = pluginsStore.slots('tab').find((s) => s.key === route.id);
+			return [{ label: slot?.title ?? PENDING }];
+		}
+
 		case 'connections': {
 			if (route.id === undefined) return [{ label: t.nav.views.connections }];
 			const label =

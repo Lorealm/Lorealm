@@ -75,7 +75,12 @@
 
 		{#if node.content.type === 'text'}
 			<div class="content-region">
-				<FieldShell label={t.studio.templateEditor.content} tokenText={text} fill>
+				<FieldShell
+					label={t.studio.templateEditor.content}
+					tokenText={text}
+					editorKind="template"
+					fill
+				>
 					{#snippet editor(fill: boolean)}
 						{#key syncedId}
 							<WeaverArea

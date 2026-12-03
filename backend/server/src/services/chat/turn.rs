@@ -12,6 +12,7 @@ use lorealm_storage::models::{
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::{
     errors::{ChatError, RealmError, TargetType},
@@ -31,7 +32,9 @@ use crate::{
         schedule::{FilterChain, StageCx},
         state::{CapturedState, ReconstructedState, StatePool, apply_delta},
         tools::{EmittedEvent, EventSink, RealmVariables, ToolPolicy, builtin_tool},
+        variables::Variables,
     },
+    telemetry::{self, InstrumentStream},
     util::context_eval::UsageReport,
 };
 
@@ -45,6 +48,16 @@ enum Relationship {
     Sibling(ConversationMessage),
     /// An extension/contiuniation of this message
     Continuation(ConversationMessage),
+}
+
+impl Relationship {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Child(_) => "child",
+            Self::Sibling(_) => "sibling",
+            Self::Continuation(_) => "continuation",
+        }
+    }
 }
 
 /// A message produced by a turn. Derived from [`ActiveTurn`].
@@ -97,6 +110,15 @@ fn extract_captured_state(
     }
 }
 
+fn newest_player_images(path: &[ConversationMessage]) -> Vec<String> {
+    path.iter()
+        .rev()
+        .find(|m| m.role == ChatRole::User)
+        .and_then(|m| m.metadata.get("images"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
 fn emitted_events(emitted: Vec<EmittedEvent>) -> impl Iterator<Item = TurnEvent> {
     emitted.into_iter().map(|e| TurnEvent {
         channel: e.scope,
@@ -118,21 +140,29 @@ impl ChatService {
         let cast = self.cast_of(convo_id).await?;
         let (cancel, guard) = self.begin_cancel(convo_id);
         let service = Arc::clone(self);
+        let span = tracing::info_span!(
+            "chat.turn",
+            convo = %convo_id,
+            place = tracing::field::Empty,
+            agent_kind = tracing::field::Empty,
+            character = tracing::field::Empty,
+            outcome = tracing::field::Empty,
+        );
 
         let stream = async_stream::try_stream! {
             let _guard = guard; // the stream owns the cancellation slot
-            let TurnRequest { content, actions, mut swipe_from, continued } = request;
+            let TurnRequest { content, actions, images, mut swipe_from, continued } = request;
             let mut leaf = convo.active_leaf_id;
 
             // The player's own turn, if the request carries one.
             let content = content.filter(|c| !c.trim().is_empty());
-            if content.is_some() || !actions.is_empty() {
+            if content.is_some() || !actions.is_empty() || !images.is_empty() {
                 let place = match swipe_from.take() {
                     Some(id) => Relationship::Sibling(service.owned_message(id, convo.id).await?),
                     None => Relationship::Child(leaf),
                 };
                 let message = service
-                    .player_turn(&convo, &cast, place, content.unwrap_or_default(), actions)
+                    .player_turn(&convo, &cast, place, content.unwrap_or_default(), actions, images)
                     .await?;
                 leaf = Some(message.id);
                 yield ChatStreamEvent::Message { message };
@@ -147,16 +177,23 @@ impl ChatService {
                 (false, Some(id)) => Relationship::Sibling(service.owned_message(id, convo.id).await?),
                 (false, None) => Relationship::Child(leaf),
             };
+
+            tracing::Span::current().record("place", place.kind());
             let stem = service.path_to(convo.id, &place).await?;
             let before = match &place {
                 Relationship::Continuation(_) => &stem[..stem.len() - 1],
                 _ => &stem[..],
             };
+
             let world = service.state.reconstruct(&message_ids(before)).await?;
+            let cast = weaver::live_cast(&cast, &world.persistent);
             let plugins = service.plugins.vocabulary_with(convo.user_id, &cast.modules).await;
+            let variables = service.cast_variables(convo.user_id, &cast).await;
 
             let (acting_agent, view) = {
-                let stage = Stage::new(&cast, before, &world.persistent).with_plugins(plugins.clone());
+                let stage = Stage::new(&cast, before, &world.persistent)
+                    .with_plugins(plugins.clone())
+                    .with_variables(variables.clone());
                 let agent = match &place {
                     Relationship::Child(_) => stage.next_up()?,
                     Relationship::Sibling(m) | Relationship::Continuation(m) => match handle_of(m) {
@@ -169,33 +206,70 @@ impl ChatService {
 
             // A player being up, or nobody, leaves nothing to run.
             if let Some(agent) = acting_agent.filter(|a| a.kind != AgentKind::Player) {
+                let span = tracing::Span::current();
+                span.record("agent_kind", tracing::field::debug(&agent.kind));
+                if let Some(character) = agent.character_id {
+                    span.record("character", tracing::field::display(character));
+                }
                 service.announce_turn_start(&convo, &agent);
+
                 yield ChatStreamEvent::TurnStarted {
                     handle: agent.handle.clone(),
                     name: agent.name.clone(),
                     observers: observers(&cast, &world.persistent, &agent.handle),
                 };
+
                 let before_turn = world.persistent.clone();
 
                 let is_llm = agent.kind == AgentKind::Llm;
                 let mut notes = Vec::new();
+
+                let mut images: Vec<String> = match &place {
+                    Relationship::Continuation(prior) => prior
+                        .metadata
+                        .get("images")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+
                 let production = if is_llm {
                     let mut open = service
-                        .open_model_turn(&convo, &cast, &agent, &place, &stem, view, cancel.clone())
+                        .open_model_turn(
+                            &convo,
+                            &cast,
+                            &agent,
+                            &place,
+                            &stem,
+                            view,
+                            variables.of(Some(&agent)),
+                            cancel.clone(),
+                        )
                         .await?;
 
+                    let started = std::time::Instant::now();
+                    let mut first_delta = None;
+                    let (mut deltas, mut chars) = (0usize, 0usize);
+                    let mut cancelled = false;
                     loop {
                         // NOTE: `biased;` means `tokio::select!` checks branches in branches in the order
                         // they were created. This guarantees cancellation always wins.
                         let next = tokio::select! {
                             biased;
-                            _ = cancel.cancelled() => None,
+                            _ = cancel.cancelled() => {
+                                cancelled = true;
+                                None
+                            }
                             next = open.stream.next() => next,
                         };
+
                         let Some(event) = next else { break };
                         // `?` aborts the stream
                         match event? {
                             InferEvent::Text(delta) => {
+                                first_delta.get_or_insert_with(|| started.elapsed());
+                                deltas += 1;
+                                chars += delta.len();
                                 let emitted = open.filter.push(&delta);
                                 if !emitted.is_empty() {
                                     open.acc.text(&emitted);
@@ -216,26 +290,41 @@ impl ChatService {
                                 yield ChatStreamEvent::Delta { content: marker };
                             }
                             InferEvent::ToolCall(record) => open.acc.tool_call(record),
-                            // `$[sys]` adds a system message to the conversation. It can't be written
-                            // until the reply is, or it would come before the reply, so we hold it and
-                            // send it as an ordinary `Message` event after the reply. Other effects
-                            // are the client's to apply and are forwarded immediately.
                             InferEvent::Effect(CommandEffect::Sys { content }) => notes.push(content),
+                            InferEvent::Effect(CommandEffect::Image { uri }) => images.push(uri),
                             InferEvent::Effect(effect) => yield ChatStreamEvent::Effect { effect },
                         }
                     }
+
+                    tracing::debug!(
+                        cancelled,
+                        deltas,
+                        bytes = chars,
+                        first_delta_ms = first_delta.map(|d| d.as_millis() as u64),
+                        stream_ms = started.elapsed().as_millis() as u64,
+                        "model stream ended"
+                    );
+                    if cancelled {
+                        tracing::Span::current().record("outcome", "cancelled");
+                    }
+
                     let tail = open.filter.finalize();
                     if !tail.is_empty() {
                         open.acc.text(&tail);
                         yield ChatStreamEvent::Delta { content: tail };
                     }
 
-                    service.close_model_turn(&convo, &cast, agent, place, open).await?
+                    let mut production = service.close_model_turn(&convo, &cast, agent, place, open).await?;
+                    if !images.is_empty() {
+                        production.meta["images"] = json!(images);
+                    }
+                    production
                 } else {
                     if let Relationship::Continuation(prior) = &place {
                         Err(ChatError::NotContinuable(prior.id))?;
                     }
-                    service.script_turn(agent, place, &view, world, plugins.as_ref()).await?
+                    let variables = variables.of(Some(&agent));
+                    service.script_turn(agent, place, &view, world, plugins.as_ref(), &variables).await?
                 };
 
                 let message = service.commit(&convo, &cast, &before_turn, production).await?;
@@ -243,10 +332,18 @@ impl ChatService {
                     let plugins = Arc::clone(&service.plugins);
                     let (owner, convo_id) = (convo.user_id, convo.id);
                     let (msg_id, msg_content) = (message.id, message.content.clone());
-                    tokio::spawn(async move {
-                        plugins.after_generate(owner, convo_id, msg_id, msg_content).await;
-                    });
+                    tokio::spawn(
+                        async move {
+                            plugins.after_generate(owner, convo_id, msg_id, msg_content).await;
+                        }
+                        .instrument(telemetry::detached(tracing::debug_span!(
+                            parent: None,
+                            "plugins.after_generate",
+                            convo = %convo_id,
+                        ))),
+                    );
                 }
+
                 yield ChatStreamEvent::Message { message };
 
                 for content in notes {
@@ -261,10 +358,11 @@ impl ChatService {
             yield ChatStreamEvent::Done { next: service.whose_turn(convo.id, &cast).await? };
         };
 
-        Ok(Box::pin(stream))
+        Ok(Box::pin(stream.instrument_stream(span)))
     }
 
     /// Whose turn it is at the active leaf.
+    #[tracing::instrument(level = "debug", name = "chat.whose_turn", skip_all)]
     pub(super) async fn whose_turn(
         &self,
         convo_id: Snowflake,
@@ -275,17 +373,22 @@ impl ChatService {
             .get_conversation(convo_id)
             .await?
             .ok_or(ChatError::NotFound(TargetType::Conversation, convo_id))?;
+
         let path = self
             .path_to(convo_id, &Relationship::Child(convo.active_leaf_id))
             .await?;
+
         let world = self.state.reconstruct(&message_ids(&path)).await?;
         let plugins = self
             .plugins
             .vocabulary_with(convo.user_id, &cast.modules)
             .await;
 
+        let variables = self.cast_variables(convo.user_id, cast).await;
+
         Ok(Stage::new(cast, &path, &world.persistent)
             .with_plugins(plugins)
+            .with_variables(variables)
             .next_up()?
             .map(|a| a.handle.clone()))
     }
@@ -296,6 +399,7 @@ impl ChatService {
     /// - [`Relationship::Child`] => returns itself
     /// - [`Relationship::Sibling`] => returns its parent
     /// - [`Relationship::Continuation`] => returns itself
+    #[tracing::instrument(level = "debug", name = "chat.path_to", skip_all)]
     async fn path_to(
         &self,
         convo_id: Snowflake,
@@ -306,6 +410,7 @@ impl ChatService {
             Relationship::Sibling(message) => message.parent,
             Relationship::Continuation(message) => Some(message.id),
         };
+
         Ok(match end {
             Some(id) => self.conversations.path_to(convo_id, id).await?,
             None => Vec::new(),
@@ -316,10 +421,15 @@ impl ChatService {
     fn announce_turn_start(&self, convo: &Conversation, agent: &RealmAgent) {
         let plugins = Arc::clone(&self.plugins);
         let (user_id, convo_id, handle) = (convo.user_id, convo.id, agent.handle.clone());
-        tokio::spawn(async move { plugins.turn_start(user_id, convo_id, handle).await });
+        let span = tracing::debug_span!(parent: None, "plugins.turn_start", convo = %convo_id);
+        tokio::spawn(
+            async move { plugins.turn_start(user_id, convo_id, handle).await }
+                .instrument(telemetry::detached(span)),
+        );
     }
 
     /// A player says something, triggers a bound tool, or both.
+    #[tracing::instrument(level = "debug", name = "chat.player_turn", skip_all)]
     async fn player_turn(
         &self,
         convo: &Conversation,
@@ -327,15 +437,24 @@ impl ChatService {
         place: Relationship,
         content: String,
         actions: Vec<PlayerAction>,
+        images: Vec<String>,
     ) -> Result<ConversationMessage, ChatError> {
+        self.check_images(&images).await?;
         let path = self.path_to(convo.id, &place).await?;
         let world = self.state.reconstruct(&message_ids(&path)).await?;
+        let cast = &weaver::live_cast(cast, &world.persistent);
+
         let plugins = self
             .plugins
             .vocabulary_with(convo.user_id, &cast.modules)
             .await;
-        let stage = Stage::new(cast, &path, &world.persistent).with_plugins(plugins.clone());
+
+        let variables = self.cast_variables(convo.user_id, cast).await;
+        let stage = Stage::new(cast, &path, &world.persistent)
+            .with_plugins(plugins.clone())
+            .with_variables(variables.clone());
         let agent = stage.player()?.clone();
+        let variables = variables.of(Some(&agent));
 
         let content = match content.is_empty() {
             true => content,
@@ -348,10 +467,12 @@ impl ChatService {
         self.announce_turn_start(convo, &agent);
 
         let config = ResolvedRealmConfig::from_config(&cast.config);
+
         let mut working = world.persistent.clone();
         let mut events = Vec::new();
         let mut notes = Vec::new();
         let mut done = Vec::new();
+
         for action in actions {
             match action {
                 PlayerAction::Tool { tool_id, args } => {
@@ -375,6 +496,7 @@ impl ChatService {
                         &working,
                         &stage.view,
                         plugins.as_ref(),
+                        &variables,
                     )
                     .await?;
                     apply_delta(&mut working, &changed);
@@ -400,6 +522,7 @@ impl ChatService {
                         &working,
                         &stage.view,
                         plugins.as_ref(),
+                        &variables,
                     )
                     .await?;
                     apply_delta(&mut working, &changed);
@@ -408,10 +531,13 @@ impl ChatService {
                 }
             }
         }
-        let meta = match done.is_empty() {
-            true => json!({}),
-            false => json!({ "actions": done }),
-        };
+        let mut meta = json!({});
+        if !done.is_empty() {
+            meta["actions"] = json!(done);
+        }
+        if !images.is_empty() {
+            meta["images"] = json!(images);
+        }
         let delta = self.state.diff(&world.persistent, &working);
 
         self.commit(
@@ -436,6 +562,7 @@ impl ChatService {
     }
 
     /// A script agent's turn: its body runs over the world and says nothing.
+    #[tracing::instrument(level = "debug", name = "chat.script_turn", skip_all)]
     async fn script_turn(
         &self,
         agent: RealmAgent,
@@ -443,6 +570,7 @@ impl ChatService {
         view: &RealmVariables,
         world: ReconstructedState,
         plugins: Option<&UserVocabulary>,
+        variables: &Variables,
     ) -> Result<TurnMessage, ChatError> {
         let (output, delta, emitted) = weaver::run_scoped(
             agent.script.as_deref().unwrap_or_default(),
@@ -452,6 +580,7 @@ impl ChatService {
             &world.persistent,
             view,
             plugins,
+            variables,
         )
         .await?;
 
@@ -470,6 +599,12 @@ impl ChatService {
 
     /// Assemble what `agent` perceives and start the model on it.
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(
+        level = "debug",
+        name = "chat.open_model_turn",
+        skip_all,
+        fields(messages = path.len())
+    )]
     async fn open_model_turn(
         &self,
         convo: &Conversation,
@@ -478,6 +613,7 @@ impl ChatService {
         place: &Relationship,
         path: &[ConversationMessage],
         view: RealmVariables,
+        variables: Variables,
         cancel: CancellationToken,
     ) -> Result<ActiveTurn, ChatError> {
         let owner = convo.user_id;
@@ -506,7 +642,11 @@ impl ChatService {
 
         // The agent reads the world through its grants.
         let scoped = |state: ReconstructedState| {
-            let mut persistent = weaver::slice(&state.persistent, &weaver::read_scopes_of(agent));
+            let player = weaver::first_player(cast);
+
+            let mut persistent =
+                weaver::slice(&state.persistent, &weaver::read_scopes_of(agent, player));
+
             weaver::inject_self_alias(agent, &mut persistent);
             ReconstructedState {
                 persistent,
@@ -523,7 +663,8 @@ impl ChatService {
 
         let mut renderer =
             WidgetRenderer::new(&active_widgets.attachments, baseline.persistent.clone())
-                .with_plugins(self.plugins.vocabulary_with(owner, &cast.modules).await);
+                .with_plugins(self.plugins.vocabulary_with(owner, &cast.modules).await)
+                .with_variables(variables.clone());
         let turns = perceive(cast, agent, path, &mut renderer);
 
         let Prepared {
@@ -567,12 +708,14 @@ impl ChatService {
             });
         }
 
+        let images = newest_player_images(path);
         let emitted = EventSink::default();
         let (available_tools, stream) = self
             .infer(
                 owner,
                 spec.profile_id,
                 prompt,
+                &images,
                 Arc::clone(&pool),
                 &ToolPolicy {
                     tool_ids: None,
@@ -584,6 +727,7 @@ impl ChatService {
                     conversation: Some(convo.id),
                     cancel: Some(cancel),
                     modules: cast.modules.clone(),
+                    variables,
                 },
             )
             .await?;
@@ -606,6 +750,7 @@ impl ChatService {
     }
 
     /// Turn a finished model stream into the turn it produced.
+    #[tracing::instrument(level = "debug", name = "chat.close_model_turn", skip_all)]
     async fn close_model_turn(
         &self,
         convo: &Conversation,
@@ -685,6 +830,7 @@ impl ChatService {
 
     /// Commit a turn message to the conversation. `before` is the world the
     /// turn started from; who observed it is decided by the world it left.
+    #[tracing::instrument(level = "debug", name = "chat.commit", skip_all)]
     async fn commit(
         &self,
         convo: &Conversation,
@@ -758,11 +904,15 @@ impl ChatService {
         let plugins = Arc::clone(&self.plugins);
         let (user_id, convo_id, handle) = (convo.user_id, convo.id, agent.handle);
         let (message_id, said) = (message.id, message.content.clone());
-        tokio::spawn(async move {
-            plugins
-                .turn_end(user_id, convo_id, handle, message_id, said)
-                .await;
-        });
+        let span = tracing::debug_span!(parent: None, "plugins.turn_end", convo = %convo_id);
+        tokio::spawn(
+            async move {
+                plugins
+                    .turn_end(user_id, convo_id, handle, message_id, said)
+                    .await;
+            }
+            .instrument(telemetry::detached(span)),
+        );
 
         Ok(message)
     }
@@ -775,22 +925,7 @@ impl ChatService {
         cast: &RealmCast,
         agent: &RealmAgent,
     ) -> Result<(AgentSpec, UserPersona), ChatError> {
-        let pinned = agent.persona_id.or_else(|| {
-            cast.agents
-                .iter()
-                .find(|a| a.kind == AgentKind::Player)
-                .and_then(|player| player.persona_id)
-        });
-        let persona = match (pinned, agent.character_id) {
-            (Some(id), _) => self.personas.get_persona(id, owner).await?,
-            (None, Some(character)) => {
-                let active = self.state.get_active_persona(owner).await?;
-                self.personas
-                    .get_persona_for_character(owner, character, active.id)
-                    .await?
-            }
-            (None, None) => self.state.get_active_persona(owner).await?,
-        };
+        let persona = self.persona_for(owner, cast, Some(agent)).await?;
 
         let spec = AgentSpec {
             owner,
@@ -847,5 +982,44 @@ impl ChatService {
             }
         }
         Ok(bindings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: i64, role: ChatRole, metadata: serde_json::Value) -> ConversationMessage {
+        ConversationMessage {
+            id: Snowflake(id),
+            conversation_id: Snowflake(100),
+            parent: None,
+            role,
+            content: String::new(),
+            order: id as i32,
+            metadata,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn only_the_newest_player_message_shows_its_images() {
+        let replied = [
+            message(1, ChatRole::User, json!({ "images": ["sha256:old"] })),
+            message(
+                2,
+                ChatRole::Assistant,
+                json!({ "images": ["sha256:drawn"] }),
+            ),
+        ];
+        let moved_on = [
+            message(1, ChatRole::User, json!({ "images": ["sha256:old"] })),
+            message(2, ChatRole::Assistant, json!({})),
+            message(3, ChatRole::User, json!({})),
+        ];
+
+        assert_eq!(newest_player_images(&replied), ["sha256:old"]);
+        assert!(newest_player_images(&moved_on).is_empty());
     }
 }

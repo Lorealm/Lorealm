@@ -46,6 +46,8 @@ impl TemplateStorage for CachedStorage {
         self.backend.delete_template(id, owner_id).await?;
         self.cache_del(&self.key("template", &id.0.to_string()))
             .await;
+        self.cache_del(&self.key("active_template", &owner_id.to_string()))
+            .await;
         Ok(())
     }
 

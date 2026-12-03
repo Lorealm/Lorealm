@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use lorealm_storage::{
-    CharacterStorage, ConnectionStorage, LorebookStorage, PersonaStorage, TemplateStorage,
-    TokenizerStorage, UserWidgetStorage, WeaverStateStorage,
+    CharacterStorage, ConnectionStorage, ConversationStorage, LorebookStorage, PersonaStorage,
+    TemplateStorage, TokenizerStorage, UserWidgetStorage, WeaverStateStorage,
     models::{
         AgentKind, ConversationMessage, Greeting, LorebookEntry, Snowflake, Tokenizer,
         VersionedSaveMode,
@@ -247,6 +247,39 @@ async fn a_request_with_nothing_to_say_runs_only_whoever_is_next() {
     assert_eq!(events, [json!({ "type": "done", "next": "you" })]);
 }
 
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+#[tokio::test]
+async fn a_player_can_send_an_image_alone() {
+    let h = Harness::new().await;
+    let convo = counting_house(&h, COUNTING_HOUSE).await;
+    let uri = h.blobs.put(PNG).await.unwrap().to_uri();
+
+    let events = turn(&h, convo, json!({ "images": [uri] })).await.unwrap();
+
+    let mine = &messages(&events)[0];
+    assert_eq!(mine.content, "");
+    assert_eq!(mine.metadata["images"], json!([uri]));
+}
+
+#[tokio::test]
+async fn only_stored_images_can_be_attached() {
+    let h = Harness::new().await;
+    let convo = counting_house(&h, COUNTING_HOUSE).await;
+    let text = h.blobs.put(b"not an image").await.unwrap().to_uri();
+    let missing = format!("sha256:{}", "c".repeat(64));
+
+    for uri in [text, missing, "https://example.com/cat.png".into()] {
+        let result = turn(&h, convo, json!({ "content": "Look.", "images": [uri] })).await;
+        assert!(
+            matches!(result, Err(ChatError::BadImage(_))),
+            "{uri}: {result:?}"
+        );
+    }
+    let convo = h.store.get_conversation(convo).await.unwrap().unwrap();
+    assert!(convo.active_leaf_id.is_none(), "nothing was committed");
+}
+
 #[tokio::test]
 async fn a_scripted_director_can_keep_a_player_waiting() {
     let h = Harness::new().await;
@@ -357,7 +390,10 @@ async fn the_first_reply_of_a_chat_keeps_its_lorebook_state() {
         entry_id: "dragon".into(),
         source: "---\nid: dragon\nkeywords: [\"dragon\"]\nsticky_turns: 3\n---\nA dragon sleeps under the hill.\n".into(),
     });
-    h.store.save_lorebook(&stored).await.unwrap();
+    h.store
+        .save_lorebook(&stored, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
     h.store
         .set_enabled_lorebooks(h.user, &[book])
         .await
@@ -437,7 +473,10 @@ async fn a_lorebook_entry_calls_a_module() {
             "---\nid: dragon\nkeywords: [\"dragon\"]\n---\nA @[lore.loud({{lore:beast}})] sleeps.\n"
                 .into(),
     });
-    h.store.save_lorebook(&stored).await.unwrap();
+    h.store
+        .save_lorebook(&stored, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
     h.store
         .set_enabled_lorebooks(h.user, &[book])
         .await
@@ -695,4 +734,327 @@ async fn a_templates_text_is_weaver_over_the_agents_view() {
         "{context}"
     );
     assert_eq!(prompt[1]["content_ref"], "Verbatim");
+}
+
+#[tokio::test]
+async fn a_characters_fields_can_be_overridden_mid_run() {
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("Noted.").await).await;
+
+    let template = h.template(h.user, "Card").await;
+    let mut stored = h.store.get_template(template).await.unwrap().unwrap();
+    stored.nodes_json = json!([
+        ContextNode::source(&h.snow, "Definition", "", "character", "definition"),
+        ContextNode::text(
+            &h.snow,
+            "Names",
+            "",
+            "{{char:name}} speaks to {{user:name}}.",
+            PromptRole::System,
+        ),
+    ]);
+    h.store.save_template(&stored).await.unwrap();
+
+    let scout = h.character(h.user, "Scout").await;
+    let document = format!(
+        r##"{{
+  name: "Masks"
+  agents: [
+    {{
+      handle: "masker"
+      name: "Masker"
+      kind: "script"
+      script: r#"$[set_var("user:name", "Wren")]"#
+    }}
+    {{
+      handle: "scout"
+      name: "Scout"
+      kind: "llm"
+      character_id: "{scout}"
+      template_id: "{template}"
+      properties: {{ name: "Hawk", description: "A hawk in a scout's coat." }}
+    }}
+    {{ handle: "you", name: "You", kind: "player" }}
+  ]
+}}"##
+    );
+    let convo = counting_house(&h, &document).await;
+
+    // The script goes first and renames the player.
+    turn(&h, convo, json!({})).await.unwrap();
+    let world = h
+        .chat
+        .agent_state(convo, "you", h.user, None)
+        .await
+        .unwrap();
+    assert_eq!(world["agents"]["you"]["name"], json!("Wren"));
+
+    let events = turn(&h, convo, json!({})).await.unwrap();
+    let started = events.iter().find(|e| e["type"] == "turn_started").unwrap();
+    assert_eq!(started["name"], json!("Hawk"));
+
+    let [reply] = messages(&events).try_into().unwrap();
+    assert_eq!(reply.metadata["agent_name"], json!("Hawk"));
+
+    let prompt = prompt_of(&h, &reply).await;
+    let context = prompt.to_string();
+    assert!(context.contains("Hawk speaks to Wren."), "{context}");
+    // The card cannot reproduce an override, so the trace keeps the text.
+    assert_eq!(prompt[0]["content"], json!("A hawk in a scout's coat."));
+    assert_eq!(prompt[0]["content_ref"], "Verbatim");
+}
+
+#[tokio::test]
+async fn a_lorebook_entry_reads_and_overrides_char() {
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("It sleeps.").await).await;
+
+    let book = h.lorebook(h.user, "Bestiary").await;
+    let mut stored = h.store.get_lorebook(book).await.unwrap().unwrap();
+    stored.entries.push(LorebookEntry {
+        id: h.snow.generate(),
+        lorebook_id: book,
+        entry_id: "dragon".into(),
+        source: "---\nid: dragon\nkeywords: [\"dragon\"]\n---\n{{char:name}} eyes the dragon.$[set_var(\"char:mood\", \"wary\")]\n".into(),
+    });
+    h.store
+        .save_lorebook(&stored, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
+    h.store
+        .set_enabled_lorebooks(h.user, &[book])
+        .await
+        .unwrap();
+
+    let sayuri = h.character(h.user, "Sayuri").await;
+    let mut character = h.store.get_character(sayuri).await.unwrap().unwrap();
+    let greeting = h.snow.generate();
+    character.definition.greetings.push(Greeting {
+        id: greeting,
+        order: 0,
+        text: "Welcome back.".into(),
+    });
+    h.store
+        .save_character(&character, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
+    let convo = h
+        .chat
+        .start_with_character(h.user, sayuri, None, greeting, String::new())
+        .await
+        .expect("starts")
+        .metadata
+        .id;
+
+    let events = turn(&h, convo, json!({ "content": "Is there a dragon here?" }))
+        .await
+        .unwrap();
+    let [_, reply] = messages(&events).try_into().unwrap();
+    let prompt = prompt_of(&h, &reply).await;
+    assert!(
+        prompt.to_string().contains("Sayuri eyes the dragon."),
+        "{prompt}"
+    );
+
+    let cast = h.chat.cast(convo, h.user).await.unwrap();
+    let handle = &cast
+        .agents
+        .iter()
+        .find(|a| a.character_id == Some(sayuri))
+        .unwrap()
+        .handle;
+    let state = h
+        .store
+        .get_message_state(reply.id)
+        .await
+        .unwrap()
+        .expect("the reply has a state row");
+
+    assert!(!state.persistent.writes.contains_key("char"));
+    assert!(!state.persistent.writes.contains_key("user"));
+    let world = h
+        .chat
+        .agent_state(convo, handle, h.user, None)
+        .await
+        .unwrap();
+    assert_eq!(world["agents"][handle]["mood"], json!("wary"), "{world:?}");
+    assert!(world["agents"][handle].get("name").is_none(), "{world:?}");
+}
+
+#[tokio::test]
+async fn defaults_reach_conditions_actions_and_commands() {
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("On watch.").await).await;
+
+    let scout = h.character(h.user, "Scout").await;
+    let document = format!(
+        r##"{{
+  name: "Gate"
+  agents: [
+    {{
+      handle: "you"
+      name: "You"
+      kind: "player"
+      grants: [{{ channel: "world", access: "read" }}]
+    }}
+    {{
+      handle: "clerk"
+      name: "Clerk"
+      kind: "script"
+      script: r#"$[set_var("world:greeted", {{{{user:name}}}})]"#
+    }}
+    {{
+      handle: "scout"
+      name: "Scout"
+      kind: "llm"
+      character_id: "{scout}"
+      run_condition: r#"{{{{char:name}}}} == "Scout""#
+    }}
+  ]
+}}"##
+    );
+    let convo = counting_house(&h, &document).await;
+
+    turn(
+        &h,
+        convo,
+        json!({ "actions": [{ "run": r#"$[set_var("world:me", {{user:name}})]"# }] }),
+    )
+    .await
+    .unwrap();
+    let world = h
+        .chat
+        .agent_state(convo, "you", h.user, None)
+        .await
+        .unwrap();
+    assert_eq!(world["world"]["me"], json!("Me"), "{world:?}");
+    assert_eq!(world["world"]["greeted"], json!("Me"), "{world:?}");
+
+    let events = turn(&h, convo, json!({})).await.unwrap();
+    let [reply] = messages(&events).try_into().unwrap();
+    assert_eq!(reply.metadata["handle"], json!("scout"));
+
+    let vars = h.chat.conversation_variables(h.user, convo).await.unwrap();
+    assert_eq!(
+        vars.get("char", "name"),
+        Some(&weaver_lang::Value::String("Scout".into()))
+    );
+    assert_eq!(
+        vars.get("user", "name"),
+        Some(&weaver_lang::Value::String("Me".into()))
+    );
+}
+
+/// A span's name, with the names of its ancestors, nearest first.
+type SpanPath = (String, Vec<String>);
+
+thread_local! {
+    /// Spans opened on this thread, while [`record_spans`] is on.
+    static RECORDED: std::cell::RefCell<Option<Vec<SpanPath>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Records the spans opened on threads that called [`record_spans`].
+struct SpanTree;
+
+impl<S> tracing_subscriber::Layer<S> for SpanTree
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        _: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        RECORDED.with_borrow_mut(|recorded| {
+            if let Some(recorded) = recorded {
+                let span = ctx.span(id).expect("span exists");
+                let ancestors = span.scope().skip(1).map(|s| s.name().to_owned()).collect();
+                recorded.push((span.name().to_owned(), ancestors));
+            }
+        });
+    }
+}
+
+/// Starts recording the spans this thread opens.
+fn record_spans() {
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        tracing_subscriber::registry()
+            .with(SpanTree)
+            .try_init()
+            .expect("no other global subscriber in tests");
+    });
+    RECORDED.with_borrow_mut(|recorded| *recorded = Some(Vec::new()));
+}
+
+fn recorded_spans() -> Vec<SpanPath> {
+    RECORDED.with_borrow_mut(|recorded| recorded.take().unwrap_or_default())
+}
+
+#[tokio::test]
+async fn a_turns_spans_stay_under_the_request_that_started_it() {
+    use tracing::Instrument;
+
+    let h = Harness::new().await;
+    ready_for_models(&h, &stub_model("Hello.").await).await;
+
+    let sayuri = h.character(h.user, "Sayuri").await;
+    let mut character = h.store.get_character(sayuri).await.unwrap().unwrap();
+    let greeting = h.snow.generate();
+
+    character.definition.greetings.push(Greeting {
+        id: greeting,
+        order: 0,
+        text: "Hi.".into(),
+    });
+    h.store
+        .save_character(&character, VersionedSaveMode::UpdateCurrent)
+        .await
+        .unwrap();
+    let convo = h
+        .chat
+        .start_with_character(h.user, sayuri, None, greeting, String::new())
+        .await
+        .unwrap()
+        .metadata
+        .id;
+
+    record_spans();
+    // Callsites registered before the subscriber was installed.
+    tracing::callsite::rebuild_interest_cache();
+
+    // The stream is built inside the request, then polled outside it, as an
+    // SSE body is.
+    let request: TurnRequest = serde_json::from_value(json!({ "content": "Hello?" })).unwrap();
+    let mut stream = h
+        .chat
+        .turn(convo, h.user, request)
+        .instrument(tracing::info_span!("http"))
+        .await
+        .unwrap();
+
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+
+    let spans = recorded_spans();
+    let ancestors_of = |name: &str| {
+        spans
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no `{name}` span in {spans:?}"))
+            .1
+            .clone()
+    };
+
+    assert_eq!(ancestors_of("chat.turn"), ["http"]);
+    assert_eq!(ancestors_of("llm.round"), ["chat.turn", "http"]);
+    assert!(ancestors_of("chat.assemble_context").contains(&"chat.turn".to_owned()));
+    assert_eq!(
+        ancestors_of("context.source")[..2],
+        ["context.resolve", "chat.assemble_context"]
+    );
 }

@@ -48,18 +48,12 @@ impl PersonaStorage for MemoryStorage {
         &self,
         user_id: Snowflake,
     ) -> Result<Option<Snowflake>, StorageError> {
-        let persona = self
+        Ok(self
             .user_state
             .read()
             .await
             .get(&user_id)
-            .ok_or(StorageError::NotFound(format!(
-                "no state for user: {user_id}"
-            )))?
-            .active_persona_id
-            .to_owned();
-
-        Ok(persona)
+            .and_then(|s| s.active_persona_id))
     }
 
     async fn set_active_persona(

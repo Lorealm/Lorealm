@@ -3,14 +3,14 @@
 	import { t } from '#lib/stores/i18n.svelte.js';
 	import { tooltip } from '../../stores/tooltip.svelte.ts';
 	import { onMount } from 'svelte';
-	import { Check, FolderInput, Settings, Trash2 } from '@lucide/svelte';
+	import { Check, FolderInput, GripVertical, Settings, Trash2 } from '@lucide/svelte';
 	import { useApi } from '#lib/api/client.js';
 	import { navigator } from '#lib/navigation/navigator.js';
 	import { marketplaceStore } from '#lib/stores/marketplace.svelte.js';
 	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 	import { configStore } from '#lib/stores/serverConfig.svelte.js';
 	import type { InstalledPlugin } from '#lib/types/plugins.js';
-	import { canInstall, change, installListed } from './actions.svelte.js';
+	import { canInstall, change, installListed, outOfOrder, problemText } from './actions.svelte.js';
 
 	const api = useApi();
 
@@ -65,6 +65,54 @@
 
 	const localUpdate = (p: InstalledPlugin) =>
 		p.enabled && p.latest !== null && p.latest !== p.version ? p.latest : null;
+
+	const misplaced = $derived(outOfOrder(pluginsStore.plugins));
+
+	let dragHandle = $state<string | null>(null);
+	let dropAt = $state<number | null>(null);
+	let gripped = $state<string | null>(null);
+	let saving: Promise<unknown> = Promise.resolve();
+
+	function overRow(event: DragEvent, index: number) {
+		if (!dragHandle) return;
+		event.preventDefault();
+		const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+		dropAt = event.clientY < box.top + box.height / 2 ? index : index + 1;
+	}
+
+	function finishDrag() {
+		const handle = dragHandle;
+		const to = dropAt;
+		dragHandle = null;
+		dropAt = null;
+		gripped = null;
+		if (handle !== null && to !== null) move(handle, to);
+	}
+
+	/** Alt+Arrow moves a plugin without a mouse. */
+	function onGripKeydown(event: KeyboardEvent, handle: string, index: number) {
+		if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+		event.preventDefault();
+		move(handle, event.key === 'ArrowUp' ? index - 1 : index + 2);
+	}
+
+	function move(handle: string, to: number) {
+		const plugins = [...pluginsStore.plugins];
+		const from = plugins.findIndex((p) => p.handle === handle);
+		const target = Math.max(0, Math.min(to > from ? to - 1 : to, plugins.length - 1));
+		if (from < 0 || target === from) return;
+		plugins.splice(target, 0, ...plugins.splice(from, 1));
+		pluginsStore.plugins = plugins;
+		error = '';
+		// Only reload on failure: the list already shows the new order.
+		const order = plugins.map((p) => p.handle);
+		saving = saving
+			.then(() => api.plugins.order(order))
+			.catch((e) => {
+				error = e instanceof Error ? e.message : String(e);
+				return pluginsStore.reload();
+			});
+	}
 </script>
 
 {#snippet manualImport()}
@@ -137,14 +185,44 @@
 		{@render manualImport()}
 	</div>
 {:else}
-	<div class="list">
-		{#each pluginsStore.plugins as plugin (plugin.handle)}
+	<div class="list" role="list" ondragend={finishDrag} ondragover={(e) => e.preventDefault()}>
+		{#each pluginsStore.plugins as plugin, index (plugin.handle)}
 			{@const listed = listedUpdate(plugin)}
 			{@const local = localUpdate(plugin)}
-			<div class="item" class:active={plugin.enabled}>
+			{@const after = misplaced[plugin.handle]}
+			{#if dropAt === index}<div class="insertion"></div>{/if}
+			<div
+				class="item"
+				class:active={plugin.enabled}
+				class:misplaced={after !== undefined}
+				class:dragging={dragHandle === plugin.handle}
+				role="listitem"
+				draggable={gripped === plugin.handle}
+				ondragstart={(e) => {
+					dragHandle = plugin.handle;
+					// Firefox won't start a drag without data.
+					e.dataTransfer?.setData('application/x-lorealm-plugin', plugin.handle);
+					if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+				}}
+				ondragover={(e) => overRow(e, index)}
+				ondrop={finishDrag}
+			>
+				<button
+					type="button"
+					class="grip"
+					aria-label={t.plugins.reorderNamed({ name: plugin.name })}
+					{@attach tooltip(t.plugins.reorder)}
+					onpointerdown={() => (gripped = plugin.handle)}
+					onpointerup={() => (gripped = null)}
+					onkeydown={(e) => onGripKeydown(e, plugin.handle, index)}
+				>
+					<GripVertical size={14} />
+				</button>
 				<button type="button" class="meta" onclick={() => navigator.start().plugins(plugin.handle)}>
 					<span class="name">{plugin.name} <span class="muted">{plugin.version}</span></span>
 					{#if plugin.description}<span class="muted description">{plugin.description}</span>{/if}
+					{#if plugin.problem}<span class="problem">{problemText(plugin.problem)}</span>{/if}
+					{#if after}<span class="problem">{t.plugins.loadsAfter({ name: after })}</span>{/if}
 				</button>
 				<div class="rowActions">
 					{#if listed}
@@ -168,6 +246,7 @@
 						type="button"
 						class="outline"
 						class:on={plugin.enabled}
+						disabled={!plugin.enabled && !!plugin.problem}
 						onclick={() => act(() => api.plugins.toggle(plugin.handle, !plugin.enabled))}
 					>
 						{#if plugin.enabled}<Check size={14} /> {t.plugins.enabled}{:else}{t.plugins
@@ -206,6 +285,7 @@
 				</div>
 			</div>
 		{/each}
+		{#if dropAt === pluginsStore.plugins.length}<div class="insertion"></div>{/if}
 	</div>
 {/if}
 
@@ -321,6 +401,30 @@
 	.item.active {
 		border-color: var(--color-border-active);
 	}
+	.item.misplaced {
+		border-color: var(--color-warning-border);
+	}
+	.item.dragging {
+		opacity: 0.4;
+	}
+	.grip {
+		display: flex;
+		align-items: center;
+		flex: 0 0 auto;
+		padding: 0;
+		background: none;
+		color: var(--color-text-disabled);
+		cursor: grab;
+	}
+	.item:hover .grip {
+		color: var(--color-text-muted);
+	}
+	.insertion {
+		flex: 0 0 2px;
+		margin: 0 var(--spacing-sm);
+		background-color: var(--color-primary-light);
+		border-radius: var(--radius-full);
+	}
 	.meta {
 		display: flex;
 		flex-direction: column;
@@ -340,6 +444,10 @@
 	}
 	.muted {
 		color: var(--color-text-muted);
+		font-size: var(--font-size-sm);
+	}
+	.problem {
+		color: var(--color-warning-text);
 		font-size: var(--font-size-sm);
 	}
 	.rowActions {

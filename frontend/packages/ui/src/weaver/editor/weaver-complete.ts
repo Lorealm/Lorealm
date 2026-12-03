@@ -17,7 +17,7 @@ import {
 } from '#lib/stores/weaverVocabulary.svelte.js';
 import type { NamespaceDef } from '#lib/types/weaver.js';
 import { keywords } from './weaver-meta.js';
-import { activeConstruct } from './weaver-context.js';
+import { activeConstruct, callAt, type CallSite } from './weaver-context.js';
 import { infoDom, type ParamDoc } from './weaver-render.js';
 import { idSiteAt, referenceSource, writableAt, type IdSite } from './weaver-references.js';
 import {
@@ -209,6 +209,71 @@ function memberCompletions(
 	};
 }
 
+interface ArgumentDef {
+	name: string;
+	type: string;
+	required: boolean;
+	description: string;
+}
+
+function signatureOf(call: CallSite): { signature: string; params: ArgumentDef[] } | null {
+	if (call.kind === 'proc') {
+		const proc = weaverVocabularyStore.processor(call.name);
+		return proc
+			? {
+					signature: formatProcessorSignature(proc),
+					params: proc.properties.map((p) => ({
+						name: p.key,
+						type: p.expected_type ?? 'any',
+						required: p.required,
+						description: p.description
+					}))
+				}
+			: null;
+	}
+	const cmd = weaverVocabularyStore.command(call.name);
+	return cmd
+		? {
+				signature: formatCommandSignature(cmd),
+				params: cmd.params.map((p) => ({
+					name: p.name,
+					type: p.expected_type ?? 'any',
+					required: p.required,
+					description: p.description
+				}))
+			}
+		: null;
+}
+
+function argumentCompletions(context: CompletionContext, call: CallSite): CompletionResult | null {
+	const callable = signatureOf(call);
+	if (!callable) return null;
+
+	// Positional arguments fill the leading slots in order.
+	const open = callable.params.slice(call.positional).filter((p) => !call.named.includes(p.name));
+	if (open.length === 0) return null;
+
+	const bindings = knownVariables(context.state, context.pos)
+		.filter((r) => r.scope === '')
+		.map(variableOption);
+
+	return {
+		from: context.pos - call.typed.length,
+		options: [
+			...open.map((p) => ({
+				label: p.name,
+				detail: p.required ? p.type : `${p.type}?`,
+				type: 'property',
+				boost: p.required ? 2 : 1,
+				apply: `${p.name}: `,
+				info: () => infoDom(callable.signature, p.description)
+			})),
+			...bindings
+		],
+		validFor: /^\w*$/
+	};
+}
+
 function inArguments(before: string): boolean {
 	const open = Math.max(before.lastIndexOf('@['), before.lastIndexOf('$['));
 	return open >= 0 && before.includes('(', open);
@@ -310,6 +375,10 @@ function source(context: CompletionContext): CompletionResult | null {
 
 	const site = idSiteAt(before);
 	if (site) return idCompletions(context, site);
+
+	const call = callAt(context.state.sliceDoc(0, context.pos));
+	const args = call && argumentCompletions(context, call);
+	if (args) return args;
 
 	const ctx = activeConstruct(before);
 	if (!ctx) {

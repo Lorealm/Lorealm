@@ -18,7 +18,7 @@ pub enum PluginError {
     CannotEnable(String, String),
     #[error("plugin {0} is required by {1:?}")]
     Required(String, Vec<String>),
-    #[error("load order must list each enabled plugin exactly once")]
+    #[error("load order must list each installed plugin exactly once")]
     InvalidOrder,
     #[error("plugin {0} cannot be updated: {1}")]
     CannotUpdate(String, String),
