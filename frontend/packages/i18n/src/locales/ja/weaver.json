@@ -22,7 +22,9 @@
 		"trigger": "トリガー",
 		"declaredHere": "ここで宣言",
 		"parameter": "パラメーター",
-		"loopBinding": "ループ束縛"
+		"loopBinding": "ループ束縛",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "このドキュメントが使用する状態の名前空間。",
 	"holds": "{list}を保持します{more, select, true {。ほかにもあります} other {}}。",
@@ -34,5 +36,8 @@
 	"parameterOf": "`{proc}` のパラメーター。",
 	"parameterDefault": "`{proc}` のパラメーター。デフォルトは `{fallback}` です。",
 	"eachElement": "`{iterable}` の各要素。",
-	"hint": "{message}\n\nヒント: {hint}"
+	"hint": "{message}\n\nヒント: {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }
