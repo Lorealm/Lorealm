@@ -782,7 +782,7 @@ fn hello_source(version: &str) -> PathBuf {
         description = ""
         author = "Lorealm"
         version = "{version}"
-        api = "0.2.0"
+        api = "0.3.0"
         permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
         [structure]
@@ -827,7 +827,7 @@ async fn a_plugin_built_for_another_api_is_refused() {
     let manifest = std::fs::read_to_string(source.join("manifest.toml")).unwrap();
     std::fs::write(
         source.join("manifest.toml"),
-        manifest.replace(r#"api = "0.2.0""#, r#"api = "0.0.9""#),
+        manifest.replace(r#"api = "0.3.0""#, r#"api = "0.0.9""#),
     )
     .unwrap();
 
@@ -854,7 +854,7 @@ async fn an_installed_plugin_that_cannot_load_is_still_listed() {
     let manifest = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
-        manifest.replace(r#"api = "0.2.0""#, r#"api = "0.0.9""#),
+        manifest.replace(r#"api = "0.3.0""#, r#"api = "0.0.9""#),
     )
     .unwrap();
 
@@ -890,7 +890,7 @@ async fn a_failed_build_is_reported_and_logged() {
         description = ""
         author = "Lorealm"
         version = "0.1.0"
-        api = "0.2.0"
+        api = "0.3.0"
 
         [build]
         backend = ["sh", "-c", "echo compiling; exit 3"]
@@ -999,7 +999,7 @@ async fn an_unbuilt_zip_is_built() {
         description = ""
         author = "Lorealm"
         version = "0.4.0"
-        api = "0.2.0"
+        api = "0.3.0"
         permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
         [build]
@@ -1093,7 +1093,7 @@ async fn a_git_repository_is_cloned_and_built() {
             description = ""
             author = "Lorealm"
             version = "0.3.0"
-            api = "0.2.0"
+            api = "0.3.0"
             permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
             [build]
@@ -1140,7 +1140,7 @@ fn hello_dev(readme: &str) -> PathBuf {
         description = ""
         author = "Lorealm"
         version = "0.1.0"
-        api = "0.2.0"
+        api = "0.3.0"
         permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
         [build]
@@ -2585,7 +2585,7 @@ async fn a_listed_plugin_installs_from_its_pinned_release() {
     let h = harness().await;
     let dir = fresh_dir();
     let zip = hello_release().await;
-    let index = serve_index(zip.clone(), sha256(&zip), "0.2.0").await;
+    let index = serve_index(zip.clone(), sha256(&zip), "0.3.0").await;
     // An index that can't be read doesn't hide the ones that can.
     let dead = "http://127.0.0.1:1/index.json".to_owned();
     let plugins = service(&h, dir.clone(), with_indexes(vec![dead.clone(), index]));
@@ -2615,7 +2615,7 @@ async fn a_release_swapped_after_review_is_refused() {
     let h = harness().await;
     let dir = fresh_dir();
     let zip = hello_release().await;
-    let index = serve_index(zip, "0".repeat(64), "0.2.0").await;
+    let index = serve_index(zip, "0".repeat(64), "0.3.0").await;
     let plugins = service(&h, dir.clone(), with_indexes(vec![index]));
 
     let result = plugins.install_listed(h.user, "hello", None).await.err();

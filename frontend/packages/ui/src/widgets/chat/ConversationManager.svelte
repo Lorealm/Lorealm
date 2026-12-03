@@ -80,12 +80,12 @@
 
 	async function commitRename(meta: ConversationMetadata) {
 		if (renaming !== meta.id) return;
-		
+
 		renaming = null;
-		
+
 		const title = draft.trim() || null;
 		if (title === meta.title) return;
-		
+
 		try {
 			await api.chat.rename(meta.id, title);
 			conversations = conversations.map((c) => (c.id === meta.id ? { ...c, title } : c));

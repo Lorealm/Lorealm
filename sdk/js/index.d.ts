@@ -74,13 +74,49 @@ export interface MessageContext extends SlotContext {
 	message: SlotMessage;
 }
 
+/** A strip under the stats on the user's profile page, as tall as its content. */
+export interface ProfileContext extends SlotContext {
+	conversation: null;
+	message: null;
+}
+
+/**
+ * A full page with its own button in the navigation bar, labelled with the
+ * slot's `title`. It fills the page.
+ */
+export interface TabContext extends SlotContext {
+	conversation: null;
+	message: null;
+}
+
+/**
+ * A column in the right margin of a full-screen text editor. Use
+ * {@link LorealmApi.insert} to type into the editor.
+ *
+ * The manifest names the editor: `slot = 'text_editor["lorebook"]'`.
+ * See {@link TextEditorKind} for the editors there are.
+ */
+export interface TextEditorContext extends SlotContext {
+	conversation: null;
+	message: null;
+}
+
+/** The editors a `text_editor` slot can name. */
+export type TextEditorKind = 'character' | 'persona' | 'lorebook' | 'template' | 'tool' | 'module';
+
 export interface SlotContexts {
 	inspector: InspectorContext;
 	composer: ComposerContext;
 	message: MessageContext;
+	profile: ProfileContext;
+	tab: TabContext;
+	text_editor: TextEditorContext;
 }
 
-/** The name of a slot -- `slot = "..."` in the manifest. */
+/**
+ * The name of a slot -- `slot = "..."` in the manifest. A `text_editor` slot
+ * also names its editor, as `text_editor["lorebook"]`.
+ */
 export type SlotKind = keyof SlotContexts;
 
 /** Options for {@link LorealmApi.call}. */
@@ -147,6 +183,17 @@ export interface LorealmApi<Context extends SlotContext = SlotContext> {
 	 * @returns A function that stops listening.
 	 */
 	onContext(listener: (context: Context) => void): Unsubscribe;
+
+	/**
+	 * Inserts text at the cursor, replacing any selection. Only works in a
+	 * `text_editor` slot; elsewhere it does nothing.
+	 *
+	 * @example
+	 * ```ts
+	 * button.onclick = () => lorealm.insert('{{char:name}}');
+	 * ```
+	 */
+	insert(text: string): void;
 }
 
 /**

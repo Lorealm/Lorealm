@@ -334,6 +334,7 @@
 				{#key draft}
 					<ContextField
 						label={t.studio.personas.description}
+						editorKind="persona"
 						hint={t.studio.personas.descriptionHint}
 						value={draft.description}
 						rows={8}

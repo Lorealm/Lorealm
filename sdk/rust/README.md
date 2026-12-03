@@ -40,7 +40,7 @@ This crate's version is the plugin API version it targets. A server only runs pl
 
 ```toml
 [plugin]
-api = "0.2.0"
+api = "0.3.0"
 ```
 
 The API isn't stable before 1.0: each new version needs a rebuild against the matching release of this crate, and may need changes.

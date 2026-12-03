@@ -16,6 +16,8 @@
 	import ChatBox from '#lib/widgets/chat/ChatBox.svelte';
 	import ChatControls from '../chat/ChatControls.svelte';
 	import PluginComposerSlots from '#lib/components/PluginComposerSlots.svelte';
+	import PluginSlotView from '#lib/components/PluginSlotView.svelte';
+	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 	import TurnControls from '../chat/TurnControls.svelte';
 	import { chatStore } from '#lib/stores/chat.svelte.js';
 
@@ -64,6 +66,11 @@
 	{#await lazy(pluginsPage) then PluginsPage}
 		<PluginsPage tab={route.tab ?? 'installed'} />
 	{/await}
+{:else if route.view === 'plugin'}
+	{@const slot = pluginsStore.slots('tab').find((s) => s.key === route.id)}
+	{#if slot}
+		<PluginSlotView {slot} fill />
+	{/if}
 {:else if route.view === 'settings'}
 	{#await lazy(settingsPage) then SettingsPage}
 		<SettingsPage />

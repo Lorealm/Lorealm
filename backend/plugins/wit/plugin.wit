@@ -1,4 +1,4 @@
-package lorealm:plugin@0.2.0;
+package lorealm:plugin@0.3.0;
 
 interface types {
     enum role {

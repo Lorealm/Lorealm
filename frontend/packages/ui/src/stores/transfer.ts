@@ -73,12 +73,12 @@ export async function exportSillyTavernLorebook(id: Snowflake, name: string) {
 }
 
 export async function exportConversation(id: Snowflake, name: string, format: ChatFileFormat) {
-  const tavern = format === 'sillytavern';
-	
+	const tavern = format === 'sillytavern';
+
 	try {
 		const { content, warnings } = await useApi().chat.export(id, format);
 
-    if (warnings.length > 0) {
+		if (warnings.length > 0) {
 			const download = t.transfer.download;
 			const choice = await showPopup({
 				title: t.chat.conversations.exportTitle({ name }),
@@ -89,8 +89,8 @@ export async function exportConversation(id: Snowflake, name: string, format: Ch
 				actions: [{ label: t.common.cancel }, { label: download, tone: 'primary' }]
 			});
 			if (choice !== download) return;
-    }
-		
+		}
+
 		const stem = fileStem(name, t.chat.conversations.fileFallback);
 		await usePlatform().files.save(content, {
 			label: tavern ? t.chat.conversations.sillyTavernLabel : t.chat.conversations.fileLabel,

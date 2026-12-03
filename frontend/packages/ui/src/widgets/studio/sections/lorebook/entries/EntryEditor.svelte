@@ -90,7 +90,7 @@
 		<SaveIndicator state={saveState} />
 	</header>
 
-	<FieldShell label={t.studio.entry.content} tokenText={entry.body}>
+	<FieldShell label={t.studio.entry.content} tokenText={entry.body} editorKind="lorebook">
 		{#snippet editor(fill: boolean)}
 			<div class="content-editor" class:fill>
 				<WeaverEditor doc={entry.body} onChange={setBody} {references} />

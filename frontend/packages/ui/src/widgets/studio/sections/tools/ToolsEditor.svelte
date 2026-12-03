@@ -482,7 +482,7 @@
 					</div>
 				</div>
 
-				<FieldShell label={t.studio.tools.body} hint={t.studio.tools.bodyHint}>
+				<FieldShell label={t.studio.tools.body} hint={t.studio.tools.bodyHint} editorKind="tool">
 					{#snippet editor(fill: boolean)}
 						<div class="body-editor" class:fill>
 							{#key `${shown.id}:${shown.surface}`}

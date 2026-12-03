@@ -10,7 +10,7 @@
 	import { keybinds } from '#lib/keys/manager.svelte.js';
 	import { commandRegistry } from '#lib/keys/registry.svelte.js';
 	import type { RegisteredCommand } from '#lib/keys/types.js';
-	import type { ViewName } from '#lib/navigation/routes.js';
+	import type { BuiltinView } from '#lib/navigation/routes.js';
 
 	const MODES: KeybindMode[] = ['auto', 'on', 'off'];
 
@@ -35,7 +35,7 @@
 				return t.settings.keybinds.global;
 			case 'view':
 				return t.settings.keybinds.viewScope({
-					view: t.nav.views[command.layer as ViewName] ?? command.layer
+					view: t.nav.views[command.layer as BuiltinView] ?? command.layer
 				});
 			default:
 				return command.layer;

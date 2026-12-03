@@ -165,7 +165,11 @@
 					<input id="m-description" bind:value={draft.description} oninput={requestSave} />
 				</div>
 
-				<FieldShell label={t.studio.modules.source} hint={t.studio.modules.sourceHint}>
+				<FieldShell
+					label={t.studio.modules.source}
+					hint={t.studio.modules.sourceHint}
+					editorKind="module"
+				>
 					{#snippet editor(fill: boolean)}
 						<div class="body-editor" class:fill>
 							{#key draft.id}
