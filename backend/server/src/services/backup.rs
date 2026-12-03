@@ -17,14 +17,14 @@ pub async fn create(
     let backups = data.join("backups");
     let name = format!("{}-{label}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
     let dest = backups.join(name);
-    
+
     tokio::fs::create_dir_all(&backups).await?;
     tokio::fs::create_dir(&dest)
         .await
         .with_context(|| format!("could not create {dest:?}"))?;
 
     let mut databases = Vec::new();
-    
+
     for backend in &storage.backends {
         match backend {
             BackendConfig::Sqlite { path, .. } if path.exists() => {
@@ -51,7 +51,7 @@ pub async fn create(
                 || databases.iter().any(|db| Path::new(base) == db)
         }
     };
-    
+
     let (from, to) = (data.clone(), dest.clone());
     tokio::task::spawn_blocking(move || copy_tree(&from, &to, &skip)).await??;
 
@@ -60,11 +60,11 @@ pub async fn create(
             Ok(relative) => dest.join(relative),
             Err(_) => dest.join(db.file_name().unwrap_or_default()),
         };
-        
+
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        
+
         SqliteStorage::snapshot(db, &target).await?;
     }
 
@@ -107,13 +107,13 @@ fn copy_tree(src: &Path, dest: &Path, skip: &dyn Fn(&Path) -> bool) -> std::io::
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let path = entry.path();
-        
+
         if skip(&path) {
             continue;
         }
-        
+
         let to = dest.join(entry.file_name());
-        
+
         if entry.file_type()?.is_dir() {
             std::fs::create_dir(&to)?;
             copy_tree(&path, &to, skip)?;
@@ -121,6 +121,6 @@ fn copy_tree(src: &Path, dest: &Path, skip: &dyn Fn(&Path) -> bool) -> std::io::
             std::fs::copy(&path, &to)?;
         }
     }
-    
+
     Ok(())
 }

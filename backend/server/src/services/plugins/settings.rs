@@ -427,7 +427,11 @@ model: string = "tts-1"
     #[test]
     fn a_layout_names_only_inputs() {
         let source = "#inputs\nx: bool\n\n[Row([\"x\", \"y\"])]";
-        assert!(layout_of(source, json!({})).unwrap_err().contains("no input named y"));
+        assert!(
+            layout_of(source, json!({}))
+                .unwrap_err()
+                .contains("no input named y")
+        );
         assert!(layout_of("#inputs\nx: bool\n\n[1]", json!({})).is_err());
     }
 }
