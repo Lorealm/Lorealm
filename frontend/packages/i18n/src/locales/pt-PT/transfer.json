@@ -32,5 +32,9 @@
 	"imported": "Importado",
 	"nothingImported": "Nada foi importado",
 	"someFailed": "Alguns ficheiros não foram importados",
-	"refreshFailed": "Não foi possível atualizar após a importação"
+	"refreshFailed": "Não foi possível atualizar após a importação",
+	"linkTitle": "Import from a link",
+	"linkHint": "Paste a link to a character card, lorebook, style or Lorealm export.",
+	"linkLabel": "Link",
+	"linkFailed": "Could not import from that link"
 }
