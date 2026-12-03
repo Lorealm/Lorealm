@@ -1,6 +1,6 @@
 {
 	"name": "@lorealm/i18n",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"description": "Interface translations for Lorealm.",
 	"private": true,
 	"type": "module",
