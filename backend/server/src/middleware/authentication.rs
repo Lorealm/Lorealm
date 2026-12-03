@@ -311,4 +311,78 @@ mod tests {
         assert_ne!(new_token.to_str().unwrap(), created.raw_token);
         assert!(response.headers().get(header::SET_COOKIE).is_none());
     }
+
+    #[tokio::test]
+    async fn rotated_session_cookie_carries_extended_expiry() {
+        let storage: Arc<MemoryStorage> = Arc::new(MemoryStorage::new());
+        let snowflake = Arc::new(SnowflakeService::new(0));
+        let secret = SecretString::from("test-secret");
+
+        // Issue a session that is about to expire.
+        let short_lived = SessionService::new(
+            storage.clone(),
+            snowflake.clone(),
+            SessionConfig {
+                ttl_seconds: 60,
+                ..Default::default()
+            },
+        );
+        let created = short_lived
+            .create_session(
+                Snowflake(1),
+                &secret,
+                UserDevice {
+                    raw_user_agent: "test".into(),
+                    _device_type: DeviceType::Desktop,
+                    _os: None,
+                    _browser: None,
+                    ip: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let sessions = Arc::new(SessionService::new(
+            storage,
+            snowflake,
+            SessionConfig::default(),
+        ));
+        let state = SessionMiddlewareState::new(sessions, secret, false);
+        let app = Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(
+                state,
+                session_auth_middleware,
+            ))
+            .layer(CookieManagerLayer::new());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let response = reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .header(
+                header::COOKIE,
+                format!("session_token={}", created.raw_token),
+            )
+            .send()
+            .await
+            .unwrap();
+
+        assert!(response.status().is_success());
+        let set_cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("rotated session cookie should be reissued")
+            .to_str()
+            .unwrap();
+        let cookie = Cookie::parse(set_cookie.to_string()).unwrap();
+        assert_eq!(cookie.name(), "session_token");
+        let max_age = cookie.max_age().unwrap().whole_seconds();
+        assert!(
+            max_age > 60 * 60 * 23,
+            "cookie Max-Age {max_age}s should reflect the extended 24h expiry"
+        );
+    }
 }

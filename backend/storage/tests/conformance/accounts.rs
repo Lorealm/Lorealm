@@ -21,6 +21,8 @@ conformance!(
     expired_invites_cannot_be_redeemed,
     sessions_round_trip_expire_and_revoke,
     session_rotation_and_counters,
+    previous_token_works_until_grace_ends,
+    rotation_requires_current_token,
     user_sessions_are_deleted_in_bulk,
     built_in_roles_are_seeded,
     roles_are_created_updated_and_deleted,
@@ -411,4 +413,43 @@ async fn revoked_sessions_cannot_be_changed(s: &dyn Storage) {
             "{result:?}"
         );
     }
+}
+
+async fn previous_token_works_until_grace_ends(s: &dyn Storage) {
+    let owner = user(s, 100).await;
+    s.create_session(&session(1, owner, "a", 2)).await.unwrap();
+    s.create_session(&session(2, owner, "x", 2)).await.unwrap();
+
+    let grace = Utc::now() + Duration::minutes(1);
+    s.rotate_session_token(id(1), "b", "a", grace, None)
+        .await
+        .unwrap();
+    let found = s.get_session_by_token("a").await.unwrap().unwrap();
+    assert_eq!(found.id, id(1));
+    assert_eq!(found.token, "b");
+
+    let lapsed = Utc::now() - Duration::seconds(1);
+    s.rotate_session_token(id(2), "y", "x", lapsed, None)
+        .await
+        .unwrap();
+    assert!(s.get_session_by_token("x").await.unwrap().is_none());
+    assert!(s.get_session_by_token("y").await.unwrap().is_some());
+}
+
+async fn rotation_requires_current_token(s: &dyn Storage) {
+    let owner = user(s, 100).await;
+    s.create_session(&session(1, owner, "a", 2)).await.unwrap();
+
+    let grace = Utc::now() + Duration::minutes(1);
+    s.rotate_session_token(id(1), "b", "a", grace, None)
+        .await
+        .unwrap();
+    // A second rotation from the same stale token loses the race.
+    let result = s.rotate_session_token(id(1), "c", "a", grace, None).await;
+    assert!(
+        matches!(result, Err(StorageError::NotFound(_))),
+        "{result:?}"
+    );
+    assert!(s.get_session_by_token("b").await.unwrap().is_some());
+    assert!(s.get_session_by_token("c").await.unwrap().is_none());
 }
