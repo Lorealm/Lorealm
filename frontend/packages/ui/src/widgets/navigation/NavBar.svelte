@@ -8,6 +8,7 @@
 		PencilIcon,
 		Plug2,
 		Blocks,
+		Puzzle,
 		Settings,
 		User,
 		X
@@ -15,6 +16,11 @@
 	import NavButton from './NavButton.svelte';
 	import { navigator } from '#lib/navigation/navigator.js';
 	import { shell } from '#lib/stores/shell.svelte.js';
+	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
+
+	$effect(() => {
+		void pluginsStore.load();
+	});
 
 	let userCollapsed = $state(false);
 	const collapsed = $derived(userCollapsed && !shell.narrow);
@@ -87,6 +93,16 @@
 		view="studio"
 		onselect={() => navigator.start().studio()}
 	/>
+	{#each pluginsStore.slots('tab') as slot (slot.key)}
+		<NavButton
+			label={slot.title}
+			Icon={Puzzle}
+			{collapsed}
+			view="plugin"
+			id={slot.key}
+			onselect={() => navigator.start().pluginTab(slot.key)}
+		/>
+	{/each}
 
 	<div style="margin-top: auto; margin-bottom: 0.33em;">
 		<NavButton

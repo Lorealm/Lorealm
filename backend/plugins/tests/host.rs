@@ -48,6 +48,10 @@ struct TestServices {
     acting: Mutex<Vec<(Option<i64>, bool)>>,
     /// What `send_frontend` was given, as `(name, payload)`.
     sent: Mutex<Vec<(String, String)>>,
+    /// What `store_image` was given.
+    images: Mutex<Vec<Vec<u8>>>,
+    /// What `call_function` was given, as `(provider, name, args)`.
+    calls: Mutex<Vec<(String, String, String)>>,
 }
 
 impl TestServices {
@@ -128,8 +132,25 @@ impl HostServices for TestServices {
         Ok(())
     }
 
+    async fn store_image(&self, bytes: Vec<u8>) -> Result<String, String> {
+        self.images.lock().unwrap().push(bytes);
+        Ok("sha256:stored".into())
+    }
+
     async fn log(&self, entries: Vec<LogEntry>) {
         self.logs.lock().unwrap().extend(entries);
+    }
+
+    async fn call_function(
+        &self,
+        provider: String,
+        name: String,
+        args: String,
+        _conversation: Option<i64>,
+    ) -> Result<String, String> {
+        self.calls.lock().unwrap().push((provider, name, args));
+        tokio::time::sleep(self.latency).await;
+        Ok(r#""called""#.into())
     }
 }
 
@@ -1116,4 +1137,143 @@ async fn upgrade_is_told_the_previous_version() {
     assert!(upgraded.is_ok());
     assert!(services.logged(Level::Info, LogSource::Guest, "upgraded from 0.1.0"));
     assert!(matches!(refused, Err(PluginError::Call(_))));
+}
+
+#[tokio::test]
+async fn plugin_stores_images() {
+    let host = host();
+    let package = compile(&host, "hello");
+    let services = Arc::new(TestServices::default());
+    let mut plugin = host.instantiate(&package, services.clone()).await.unwrap();
+
+    let uri = plugin
+        .call_frontend(
+            "store_image".into(),
+            r#"{"text":"png"}"#.into(),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(uri, r#""sha256:stored""#);
+    assert_eq!(*services.images.lock().unwrap(), vec![b"png".to_vec()]);
+}
+
+#[tokio::test]
+async fn storing_images_needs_permission() {
+    let host = host();
+    let package = compile(&host, "no_data");
+    let services = Arc::new(TestServices::default());
+    let mut plugin = host.instantiate(&package, services.clone()).await.unwrap();
+
+    let result = plugin
+        .call_frontend(
+            "store_image".into(),
+            r#"{"text":"png"}"#.into(),
+            None,
+            None,
+            false,
+        )
+        .await;
+
+    assert!(matches!(&result, Err(PluginError::Call(msg)) if msg.contains("media:write")));
+    assert!(services.images.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn import_returns_the_file() {
+    let host = host();
+    let package = compile(&host, "hello");
+    let mut plugin = host
+        .instantiate(&package, Arc::new(TestServices::default()))
+        .await
+        .unwrap();
+
+    let file = plugin
+        .call_import("https://chub.ai/characters/a/b".into())
+        .await
+        .unwrap();
+
+    assert_eq!(file, b"imported https://chub.ai/characters/a/b");
+}
+
+#[tokio::test]
+async fn a_plugin_answers_calls_to_its_declared_functions() {
+    let host = host();
+    let package = compile(&host, "hello");
+    let mut plugin = host
+        .instantiate(&package, Arc::new(TestServices::default()))
+        .await
+        .unwrap();
+
+    let greeting = plugin
+        .call_function(
+            "addon".into(),
+            "greet".into(),
+            r#"{"name": "Ada"}"#.into(),
+            None,
+        )
+        .await
+        .unwrap();
+    let failed = plugin
+        .call_function("addon".into(), "fail".into(), "{}".into(), None)
+        .await;
+    let undeclared = plugin
+        .call_function("addon".into(), "nope".into(), "{}".into(), None)
+        .await;
+
+    assert_eq!(greeting, r#""Hello, Ada! (from addon)""#);
+    assert!(matches!(failed, Err(PluginError::Call(e)) if e == "failed on purpose"));
+    assert!(matches!(undeclared, Err(PluginError::Call(e)) if e.contains("doesn't provide")));
+}
+
+/// Has the plugin call `function` from its frontend.
+async fn call(
+    plugin: &mut lorealm_plugins::LoadedPlugin,
+    function: &str,
+) -> Result<String, PluginError> {
+    let args = format!(r#"{{"function": "{function}", "args": {{"n": 1}}}}"#);
+    plugin
+        .call_frontend("call".into(), args, None, None, false)
+        .await
+}
+
+#[tokio::test]
+async fn a_plugin_calls_only_its_dependencies() {
+    let host = host();
+    let package = compile(&host, "hello");
+    let services = Arc::new(TestServices::default());
+    let mut plugin = host.instantiate(&package, services.clone()).await.unwrap();
+
+    // `hello` recommends `hello_addon`.
+    let recommended = call(&mut plugin, "hello_addon.greet").await.unwrap();
+    let other = call(&mut plugin, "hello_rival.greet").await;
+    let malformed = call(&mut plugin, "greet").await;
+
+    assert_eq!(recommended, r#""called""#);
+    assert_eq!(
+        *services.calls.lock().unwrap(),
+        [("hello_addon".into(), "greet".into(), r#"{"n":1}"#.into())]
+    );
+    assert!(matches!(other, Err(PluginError::Call(_))));
+    assert!(services.logged(Level::Warn, LogSource::Host, "`hello_rival` isn't"));
+    assert!(matches!(malformed, Err(PluginError::Call(_))));
+}
+
+#[tokio::test]
+async fn time_spent_in_another_plugin_does_not_count_toward_the_limit() {
+    // The other plugin takes longer than a whole call may.
+    let host = PluginHost::new(Duration::from_millis(200), MEMORY_LIMIT).unwrap();
+    let package = compile(&host, "hello");
+    let services = Arc::new(TestServices {
+        latency: Duration::from_millis(500),
+        ..Default::default()
+    });
+    let mut plugin = host.instantiate(&package, services).await.unwrap();
+
+    let called = call(&mut plugin, "hello_addon.greet").await;
+
+    assert!(called.is_ok(), "{called:?}");
 }

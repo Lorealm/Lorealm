@@ -31,6 +31,9 @@ pub trait ConversationStorage: Send + Sync {
         active_leaf_id: Option<Snowflake>,
     ) -> Result<(), StorageError>;
 
+    /// Replace a conversation's title. `None` clears it.
+    async fn set_title(&self, id: Snowflake, title: Option<&str>) -> Result<(), StorageError>;
+
     /// Replace a conversation's author's note.
     async fn set_author_note(&self, id: Snowflake, note: &str) -> Result<(), StorageError>;
 
@@ -82,6 +85,13 @@ pub trait ConversationStorage: Send + Sync {
         conversation_id: Snowflake,
         message_id: Snowflake,
     ) -> Result<Vec<ConversationMessage>, StorageError>;
+
+    /// A counter that keeps track of the conversation state.
+    async fn conversation_revision(&self, id: Snowflake) -> Result<Option<i64>, StorageError>;
+
+    /// Bumps the revision counter. Should be called every time the conversation
+    /// changes.
+    async fn bump_conversation_revision(&self, id: Snowflake) -> Result<Option<i64>, StorageError>;
 
     /// The prompt `message_id` was built from.
     async fn get_message_context(

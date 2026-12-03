@@ -22,7 +22,9 @@
 		"trigger": "trigger",
 		"declaredHere": "declared here",
 		"parameter": "parameter",
-		"loopBinding": "loop binding"
+		"loopBinding": "loop binding",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "A state namespace this document uses.",
 	"holds": "Holds {list}{more, select, true {, and more} other {}}.",
@@ -34,5 +36,8 @@
 	"parameterOf": "A parameter of `{proc}`.",
 	"parameterDefault": "A parameter of `{proc}`. Defaults to `{fallback}`.",
 	"eachElement": "Each element of `{iterable}`.",
-	"hint": "{message}\n\nHint: {hint}"
+	"hint": "{message}\n\nHint: {hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }

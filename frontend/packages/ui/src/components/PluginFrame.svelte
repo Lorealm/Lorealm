@@ -16,7 +16,8 @@
 		conversation = null,
 		message = null,
 		fill = false,
-		autoplay = false
+		autoplay = false,
+		insert
 	}: {
 		handle: string;
 		entry: string;
@@ -30,6 +31,8 @@
 		fill?: boolean;
 		/** Lets it play media without a click first; the `ui:autoplay` permission. */
 		autoplay?: boolean;
+		/** Backs `lorealm.insert`; a slot beside no editor leaves it out. */
+		insert?: (text: string) => void;
 	} = $props();
 
 	const api = useApi();
@@ -44,7 +47,7 @@
 		'img-src data: blob:; font-src data:; media-src data: blob:';
 
 	/**
-	 * Gives the frame `lorealm` (`call`, `on`, `context`, `onContext`) before any
+	 * Gives the frame `lorealm` (`call`, `on`, `context`, `onContext`, `insert`) before any
 	 * plugin script runs, applies theme and font updates, and reports its height.
 	 *
 	 * `LorealmApi` in `@lorealm/plugin` documents `lorealm` for plugin authors;
@@ -72,6 +75,9 @@
     onContext: function (listener) {
       listeners.push(listener);
       return function () { listeners = listeners.filter(function (l) { return l !== listener; }); };
+    },
+    insert: function (text) {
+      parent.postMessage({ type: 'lorealm:insert', text: String(text) }, '*');
     }
   };
   addEventListener('message', function (e) {
@@ -187,9 +193,14 @@
 			args?: unknown;
 			blocking?: unknown;
 			height?: unknown;
+			text?: unknown;
 		} | null;
 		if (data?.type === 'lorealm:height' && typeof data.height === 'number') {
 			height = Math.max(0, Math.min(4000, data.height));
+			return;
+		}
+		if (data?.type === 'lorealm:insert' && typeof data.text === 'string') {
+			insert?.(data.text);
 			return;
 		}
 		if (

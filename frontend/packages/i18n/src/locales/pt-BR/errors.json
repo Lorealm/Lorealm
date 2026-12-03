@@ -11,6 +11,7 @@
 		"loadCast": "Falha ao carregar o elenco",
 		"startChat": "Falha ao iniciar o chat",
 		"editMessage": "Falha ao editar a mensagem",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "Falha ao trocar a mensagem",
 		"deleteMessage": "Falha ao excluir a mensagem",
 		"deleteConversation": "Falha ao excluir a conversa",

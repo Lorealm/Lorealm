@@ -4,7 +4,10 @@ use weaver_lang::Value;
 
 use super::{VariableContext, VariableProvider, VariableRegistry};
 
-/// `{{char:*}}` — the character being spoken as.
+fn text(s: &str) -> Value {
+    Value::String(s.to_string())
+}
+
 pub struct CharProvider;
 
 impl VariableProvider for CharProvider {
@@ -17,17 +20,45 @@ impl VariableProvider for CharProvider {
             return HashMap::new();
         };
 
-        let name = ch
-            .metadata
-            .display_name
-            .clone()
-            .unwrap_or_else(|| ch.definition.name.clone());
+        let def = &ch.definition;
 
-        HashMap::from([("name".to_string(), Value::String(name))])
+        let name = ctx
+            .agent
+            .map(|a| a.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| ch.metadata.display_name.clone())
+            .unwrap_or_else(|| def.name.clone());
+
+        let mut examples: Vec<_> = def.example_messages.iter().collect();
+        examples.sort_by_key(|e| e.order);
+
+        let first_message = def
+            .greetings
+            .iter()
+            .min_by_key(|g| g.order)
+            .map(|g| g.text.as_str())
+            .unwrap_or_default();
+
+        HashMap::from([
+            ("name".to_string(), Value::String(name)),
+            ("description".to_string(), text(&def.description)),
+            ("personality".to_string(), text(&def.personality)),
+            ("scenario".to_string(), text(&def.scenario)),
+            ("system_prompt".to_string(), text(&def.system_prompt)),
+            (
+                "post_history_instructions".to_string(),
+                text(&def.post_history_instructions),
+            ),
+            ("first_message".to_string(), text(first_message)),
+            (
+                "example_messages".to_string(),
+                Value::Array(examples.iter().map(|e| text(&e.content)).collect()),
+            ),
+            ("injection".to_string(), text(&def.template_injection)),
+        ])
     }
 }
 
-/// `{{user:*}}` — the persona the user is speaking as.
 pub struct UserProvider;
 
 impl VariableProvider for UserProvider {
@@ -42,7 +73,17 @@ impl VariableProvider for UserProvider {
 
         let name = p.display_name.clone().unwrap_or_else(|| p.name.clone());
 
-        HashMap::from([("name".to_string(), Value::String(name))])
+        HashMap::from([
+            ("name".to_string(), Value::String(name)),
+            (
+                "pseudonym".to_string(),
+                text(p.pseudonym.as_deref().unwrap_or_default()),
+            ),
+            (
+                "description".to_string(),
+                text(p.description.as_deref().unwrap_or_default()),
+            ),
+        ])
     }
 }
 

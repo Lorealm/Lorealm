@@ -8,7 +8,7 @@ use axum::{
 use futures_util::{Stream, StreamExt};
 use lorealm_plugins::Version;
 use lorealm_storage::models::{PluginLog, Snowflake};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     core::AppState,
@@ -120,6 +120,21 @@ pub async fn plugin_settings(
         .await?;
 
     Ok(Json(settings))
+}
+
+pub async fn plugin_settings_layout(
+    State(app_state): State<Arc<AppState>>,
+    session: AuthenticatedSession,
+    Path(handle): Path<String>,
+    Json(draft): Json<serde_json::Map<String, serde_json::Value>>,
+) -> Result<Json<impl Serialize>, AppError> {
+    let layout = app_state
+        .services()
+        .plugins()
+        .settings_layout(session.user_id, &handle, draft)
+        .await?;
+
+    Ok(Json(layout))
 }
 
 pub async fn save_plugin_settings(

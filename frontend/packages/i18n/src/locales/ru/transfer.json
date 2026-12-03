@@ -32,5 +32,9 @@
 	"imported": "Импортировано",
 	"nothingImported": "Ничего не импортировано",
 	"someFailed": "Часть файлов не импортирована",
-	"refreshFailed": "Не удалось обновить данные после импорта"
+	"refreshFailed": "Не удалось обновить данные после импорта",
+	"linkTitle": "Import from a link",
+	"linkHint": "Paste a link to a character card, lorebook, style or Lorealm export.",
+	"linkLabel": "Link",
+	"linkFailed": "Could not import from that link"
 }

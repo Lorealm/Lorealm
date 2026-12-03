@@ -11,6 +11,7 @@
 		"loadCast": "Échec du chargement de la distribution",
 		"startChat": "Échec du démarrage du chat",
 		"editMessage": "Échec de la modification du message",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "Échec du changement de message",
 		"deleteMessage": "Échec de la suppression du message",
 		"deleteConversation": "Échec de la suppression de la conversation",

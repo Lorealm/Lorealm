@@ -6,8 +6,10 @@
 	import { connectionStore } from '#lib/stores/connection.svelte.js';
 	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 	import type { InputSpec } from '#lib/types/blueprint.js';
-	import InputControl, { blankFor } from '../../realms/InputControl.svelte';
+	import type { SettingsItem } from '#lib/types/plugins.js';
+	import { blankFor } from '../../realms/InputControl.svelte';
 	import { ensureLoaded } from '../../realms/resources.svelte.js';
+	import LayoutItem from './LayoutItem.svelte';
 
 	let { handle }: { handle?: string } = $props();
 
@@ -17,6 +19,8 @@
 
 	let inputs = $state<InputSpec[]>([]);
 	let values = $state<Record<string, unknown>>({});
+	let layout = $state<SettingsItem[] | null>(null);
+	const specs = $derived(Object.fromEntries(inputs.map((spec) => [spec.name, spec])));
 	let saving = $state(false);
 	let saved = $state(false);
 	let error = $state('');
@@ -29,6 +33,7 @@
 
 	$effect(() => {
 		inputs = [];
+		layout = null;
 		saved = false;
 		error = '';
 		if (handle === undefined) return;
@@ -36,6 +41,7 @@
 			.settings(handle)
 			.then((settings) => {
 				inputs = settings.inputs;
+				layout = settings.layout;
 				// Settings like `Ref<ConnectionProfile>` pick from these.
 				ensureLoaded(
 					settings.inputs.flatMap((spec) =>
@@ -52,6 +58,21 @@
 			})
 			.catch((e) => (error = e instanceof Error ? e.message : String(e)));
 	});
+
+	let asked = 0;
+
+	function edit(name: string, next: unknown) {
+		values[name] = specs[name].type === 'reference' && next === '' ? null : next;
+		saved = false;
+		if (layout === null || handle === undefined) return;
+		const ask = ++asked;
+		api.plugins
+			.settingsLayout(handle, values)
+			.then((next) => {
+				if (ask === asked) layout = next;
+			})
+			.catch((e) => (error = e instanceof Error ? e.message : String(e)));
+	}
 
 	async function save() {
 		if (handle === undefined) return;
@@ -91,20 +112,8 @@
 		{#if handle === undefined}
 			<p class="muted">{t.settings.plugins.pick}</p>
 		{:else}
-			{#each inputs as spec (spec.name)}
-				<div class="field">
-					<span class="label">{spec.name}</span>
-					<InputControl
-						ty={spec}
-						value={values[spec.name]}
-						ariaLabel={spec.name}
-						onchange={(next) => {
-							// No pick is `null`, which an optional `Ref` takes.
-							values[spec.name] = spec.type === 'reference' && next === '' ? null : next;
-							saved = false;
-						}}
-					/>
-				</div>
+			{#each layout ?? inputs.map((spec) => spec.name) as item, i (i)}
+				<LayoutItem {item} {specs} {values} onchange={edit} />
 			{/each}
 			{#if inputs.length}
 				<div class="actions">
@@ -154,18 +163,9 @@
 	.form {
 		display: flex;
 		flex-direction: column;
-		gap: var(--spacing-md);
+		gap: var(--spacing-lg);
 		max-width: 480px;
 		overflow-y: auto;
-	}
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: var(--spacing-xs);
-	}
-	.label {
-		font-family: var(--font-family-mono);
-		font-size: var(--font-size-sm);
 	}
 	.actions {
 		display: flex;

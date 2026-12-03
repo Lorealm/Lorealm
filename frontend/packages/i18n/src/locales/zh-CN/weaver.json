@@ -22,7 +22,9 @@
 		"trigger": "触发器",
 		"declaredHere": "在此声明",
 		"parameter": "参数",
-		"loopBinding": "循环绑定"
+		"loopBinding": "循环绑定",
+		"input": "input",
+		"property": "property"
 	},
 	"namespaceDoc": "此文档使用的状态命名空间。",
 	"holds": "包含{list}{more, select, true {等} other {}}。",
@@ -34,5 +36,8 @@
 	"parameterOf": "`{proc}` 的参数。",
 	"parameterDefault": "`{proc}` 的参数。默认值为 `{fallback}`。",
 	"eachElement": "`{iterable}` 的每个元素。",
-	"hint": "{message}\n\n提示：{hint}"
+	"hint": "{message}\n\n提示：{hint}",
+	"toolInput": "An input of this tool.",
+	"optionalToolInput": "An optional input of this tool. Empty when the caller leaves it out.",
+	"widgetProp": "A property this widget is attached with."
 }

@@ -16,7 +16,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use lorealm_storage::models::{Blueprint, RealmResourceKind, Snowflake};
+use lorealm_storage::models::{Blueprint, RealmResourceKind, Snowflake, VersionedSaveMode};
 use serde::{Deserialize, Serialize};
 use weaver_lang::{
     Span, ValueDoc,
@@ -948,7 +948,9 @@ impl BlueprintService {
             Item::Lorebook { lorebook } => {
                 let book = lorebook_from_data(&lorebook, user_id, &self.snowflake)
                     .ok_or_else(|| unusable(&lorebook.name))?;
-                self.storage.save_lorebook(&book).await?;
+                self.storage
+                    .save_lorebook(&book, VersionedSaveMode::NewVersion)
+                    .await?;
                 Ok((book.id, false))
             }
             Item::Module {

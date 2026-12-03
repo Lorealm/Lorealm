@@ -9,7 +9,7 @@
 	import { marketplaceStore } from '#lib/stores/marketplace.svelte.js';
 	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 	import { configStore } from '#lib/stores/serverConfig.svelte.js';
-	import { canInstall, change, installListed } from './actions.svelte.js';
+	import { canInstall, change, installListed, problemText } from './actions.svelte.js';
 	import PluginDetail from './PluginDetail.svelte';
 	import PluginLogs from './PluginLogs.svelte';
 
@@ -61,7 +61,7 @@
 			<button
 				type="button"
 				class:on={plugin.enabled}
-				disabled={busy}
+				disabled={busy || (!plugin.enabled && !!plugin.problem)}
 				onclick={() => act(() => api.plugins.toggle(handle, !plugin.enabled))}
 			>
 				{#if plugin.enabled}<Check size={14} /> {t.plugins.enabled}{:else}{t.plugins.enable}{/if}
@@ -117,6 +117,9 @@
 				</ConfirmDelete>
 			{/if}
 		{/snippet}
+		{#snippet notice()}
+			{#if plugin.problem}<p class="problem">{problemText(plugin.problem)}</p>{/if}
+		{/snippet}
 		{#snippet logs()}
 			<PluginLogs {handle} />
 		{/snippet}
@@ -124,6 +127,10 @@
 {/if}
 
 <style>
+	.problem {
+		color: var(--color-warning-text);
+		font-size: var(--font-size-sm);
+	}
 	.empty {
 		flex: 1 1 auto;
 		display: flex;

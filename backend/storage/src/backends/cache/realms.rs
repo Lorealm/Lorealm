@@ -29,7 +29,11 @@ impl RealmStorage for CachedStorage {
         self.backend.save_realm(realm, mode).await
     }
     async fn delete_realm(&self, id: Snowflake) -> Result<bool, StorageError> {
-        self.backend.delete_realm(id).await
+        let deleted = self.backend.delete_realm(id).await?;
+        if deleted {
+            self.cache_clear("conversation").await;
+        }
+        Ok(deleted)
     }
     async fn list_realm_versions(
         &self,

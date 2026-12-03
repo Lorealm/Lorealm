@@ -1,7 +1,8 @@
 {
 	"nav": {
 		"noRealm": "なし",
-		"import": "インポート"
+		"import": "インポート",
+		"importLink": "From link"
 	},
 	"list": {
 		"search": "検索…",

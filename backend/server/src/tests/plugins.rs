@@ -20,7 +20,7 @@ use crate::{
         chat::{CancelGuard, PromptMessage},
         commands::Generation,
         context_template::PromptRole,
-        plugins::{PluginService, UserVocabulary},
+        plugins::{LoadProblem, PluginService, UserVocabulary},
         state::StateService,
         weaver::{WeaverHost, WeaverProfile, compile_template},
     },
@@ -48,6 +48,7 @@ fn service(h: &Harness, dir: PathBuf, config: PluginConfig) -> Arc<PluginService
     let storage = Arc::clone(&h.store) as Arc<dyn lorealm_storage::Storage>;
     Arc::new(PluginService::new(
         Arc::clone(&storage),
+        Arc::clone(&h.blobs),
         Arc::clone(&h.snow),
         Arc::new(StateService::new(storage)),
         Arc::clone(&h.connection),
@@ -373,37 +374,89 @@ async fn a_conflict_that_got_past_enabling_is_skipped_and_logged() {
     );
 }
 
+fn handles(order: &[&str]) -> Vec<String> {
+    order.iter().map(|&h| h.to_owned()).collect()
+}
+
+/// All five installed fixtures.
+const INSTALLED: [&str; 5] = [
+    "unpermitted",
+    "no_data",
+    "hello_rival",
+    "hello_addon",
+    "hello",
+];
+
+async fn listed(h: &Harness) -> Vec<String> {
+    let plugins = h.plugins.list(h.user, false).await.unwrap();
+    plugins.into_iter().map(|p| p.info.handle).collect()
+}
+
+async fn load_order(h: &Harness) -> Vec<String> {
+    let plugins = h.store.list_user_plugins(h.user).await.unwrap();
+    plugins.into_iter().map(|p| p.handle).collect()
+}
+
 #[tokio::test]
-async fn load_order_must_list_exactly_the_enabled_plugins() {
+async fn load_order_must_list_exactly_the_installed_plugins() {
     let h = harness().await;
     h.plugins.enable(h.user, "hello").await.unwrap();
-    h.plugins.enable(h.user, "unpermitted").await.unwrap();
 
     for order in [
-        vec!["hello"],
-        vec!["hello", "unpermitted", "no_data"],
-        vec!["hello", "hello"],
+        &INSTALLED[..4],
+        &["hello"][..],
+        &[INSTALLED.as_slice(), &["missing"]].concat(),
+        &[INSTALLED.as_slice(), &["hello"]].concat(),
     ] {
-        let order = order.into_iter().map(String::from).collect();
-        let result = h.plugins.set_order(h.user, order).await;
+        let result = h.plugins.set_order(h.user, handles(order)).await;
         assert!(
             matches!(result, Err(PluginError::InvalidOrder)),
-            "{result:?}"
+            "{order:?}: {result:?}"
         );
     }
 
-    let order = vec!["unpermitted".to_owned(), "hello".to_owned()];
-    h.plugins.set_order(h.user, order.clone()).await.unwrap();
-
-    let stored: Vec<String> = h
-        .store
-        .list_user_plugins(h.user)
+    h.plugins
+        .set_order(h.user, handles(&INSTALLED))
         .await
-        .unwrap()
-        .into_iter()
-        .map(|p| p.handle)
-        .collect();
-    assert_eq!(stored, order);
+        .unwrap();
+
+    assert_eq!(listed(&h).await, INSTALLED);
+}
+
+#[tokio::test]
+async fn an_enabled_plugin_loads_where_it_was_placed() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins
+        .set_order(h.user, handles(&INSTALLED))
+        .await
+        .unwrap();
+
+    h.plugins.enable(h.user, "unpermitted").await.unwrap();
+
+    assert_eq!(load_order(&h).await, ["unpermitted", "hello"]);
+}
+
+#[tokio::test]
+async fn an_order_against_the_manifests_is_kept_and_reported() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    // `hello_addon` requires `hello`, so it can't load first.
+    h.plugins
+        .set_order(h.user, handles(&INSTALLED))
+        .await
+        .unwrap();
+
+    let plugins = h.plugins.list(h.user, false).await.unwrap();
+    let addon = plugins
+        .iter()
+        .find(|p| p.info.handle == "hello_addon")
+        .unwrap();
+    assert_eq!(listed(&h).await, INSTALLED);
+    assert_eq!(addon.load_after, ["hello"]);
+    assert_eq!(load_order(&h).await, ["hello_addon", "hello"]);
 }
 
 async fn with_hello() -> (Harness, UserVocabulary) {
@@ -729,7 +782,7 @@ fn hello_source(version: &str) -> PathBuf {
         description = ""
         author = "Lorealm"
         version = "{version}"
-        api = "0.1.0"
+        api = "0.3.0"
         permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
         [structure]
@@ -774,7 +827,7 @@ async fn a_plugin_built_for_another_api_is_refused() {
     let manifest = std::fs::read_to_string(source.join("manifest.toml")).unwrap();
     std::fs::write(
         source.join("manifest.toml"),
-        manifest.replace(r#"api = "0.1.0""#, r#"api = "0.0.9""#),
+        manifest.replace(r#"api = "0.3.0""#, r#"api = "0.0.9""#),
     )
     .unwrap();
 
@@ -785,6 +838,42 @@ async fn a_plugin_built_for_another_api_is_refused() {
         "{result:?}"
     );
     assert!(!dir.join("hello@0.1.0").exists());
+}
+
+#[tokio::test]
+async fn an_installed_plugin_that_cannot_load_is_still_listed() {
+    let h = harness().await;
+    let dir = fresh_dir();
+    let before = service(&h, dir.clone(), PluginConfig::default());
+    before
+        .install_from_source(h.user, hello_source("0.1.0"))
+        .await
+        .unwrap();
+    before.enable(h.user, "hello").await.unwrap();
+    let path = dir.join("hello@0.1.0/manifest.toml");
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        manifest.replace(r#"api = "0.3.0""#, r#"api = "0.0.9""#),
+    )
+    .unwrap();
+
+    // A new service, as after a server upgrade.
+    let plugins = service(&h, dir, PluginConfig::default());
+    let outdated = plugins.list(h.user, false).await.unwrap();
+    std::fs::write(&path, "not a manifest").unwrap();
+    let unreadable = plugins.list(h.user, false).await.unwrap();
+    plugins.disable(h.user, "hello").await.unwrap();
+    let disabled = plugins.list(h.user, false).await.unwrap();
+
+    assert_eq!(outdated[0].info.name, "Hello");
+    assert!(outdated[0].enabled);
+    assert!(
+        matches!(&outdated[0].problem, Some(LoadProblem::Api { api }) if api.to_string() == "0.0.9")
+    );
+    assert_eq!(unreadable[0].info.handle, "hello");
+    assert!(matches!(unreadable[0].problem, Some(LoadProblem::Broken)));
+    assert!(!disabled[0].enabled);
 }
 
 #[tokio::test]
@@ -801,7 +890,7 @@ async fn a_failed_build_is_reported_and_logged() {
         description = ""
         author = "Lorealm"
         version = "0.1.0"
-        api = "0.1.0"
+        api = "0.3.0"
 
         [build]
         backend = ["sh", "-c", "echo compiling; exit 3"]
@@ -910,7 +999,7 @@ async fn an_unbuilt_zip_is_built() {
         description = ""
         author = "Lorealm"
         version = "0.4.0"
-        api = "0.1.0"
+        api = "0.3.0"
         permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
         [build]
@@ -1004,7 +1093,7 @@ async fn a_git_repository_is_cloned_and_built() {
             description = ""
             author = "Lorealm"
             version = "0.3.0"
-            api = "0.1.0"
+            api = "0.3.0"
             permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
             [build]
@@ -1051,7 +1140,7 @@ fn hello_dev(readme: &str) -> PathBuf {
         description = ""
         author = "Lorealm"
         version = "0.1.0"
-        api = "0.1.0"
+        api = "0.3.0"
         permissions = ["prompt:write", "chat:read", "chat:write", "tools:write", "persona:read", "data:persist"]
 
         [build]
@@ -1435,6 +1524,179 @@ async fn a_chain_of_events_stops() {
         logged(&logs, Host, Warn, "a chain of events stops"),
         "{logs:#?}"
     );
+}
+
+/// Has `caller` call `function` with `args`, from its frontend.
+async fn call_function(
+    h: &Harness,
+    caller: &str,
+    function: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, PluginError> {
+    h.plugins
+        .call_frontend(
+            h.user,
+            caller,
+            "call".into(),
+            serde_json::json!({"function": function, "args": args}),
+            None,
+            None,
+            false,
+        )
+        .await
+}
+
+/// The message of a failed call.
+fn failure(result: Result<serde_json::Value, PluginError>) -> String {
+    match result {
+        Err(PluginError::CallFailed(_, message)) => message,
+        other => panic!("expected a failed call, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_calls_another_plugins_function() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    let from_addon = call_function(
+        &h,
+        "hello_addon",
+        "hello.greet",
+        serde_json::json!({"name": "Ada"}),
+    )
+    .await
+    .unwrap();
+    let from_hello = call_function(
+        &h,
+        "hello",
+        "hello_addon.greet",
+        serde_json::json!({"name": "Bo"}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        from_addon,
+        serde_json::json!("Hello, Ada! (from hello_addon)")
+    );
+    assert_eq!(from_hello, serde_json::json!("Hello, Bo! (from hello)"));
+}
+
+#[tokio::test]
+async fn a_function_error_reaches_the_caller() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    let failed = call_function(&h, "hello_addon", "hello.fail", serde_json::json!({})).await;
+
+    assert!(failure(failed).contains("failed on purpose"));
+}
+
+#[tokio::test]
+async fn a_function_of_a_plugin_that_is_not_loaded_fails() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+
+    let failed = call_function(&h, "hello", "hello_addon.greet", serde_json::json!({})).await;
+
+    assert!(failure(failed).contains("not loaded"));
+}
+
+#[tokio::test]
+async fn a_call_back_into_a_running_plugin_is_refused() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    // `hello_addon` calls `hello`, which calls `hello_addon` back.
+    let looped = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call_function(
+            &h,
+            "hello_addon",
+            "hello.call",
+            serde_json::json!({"function": "hello_addon.greet", "args": {}}),
+        ),
+    )
+    .await
+    .expect("a loop of calls deadlocked");
+    let after = call_function(&h, "hello_addon", "hello.greet", serde_json::json!({})).await;
+
+    assert!(failure(looped).contains("already running"));
+    assert!(after.is_ok(), "{after:?}");
+}
+
+#[tokio::test]
+async fn events_a_called_function_emits_are_delivered() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    call_function(
+        &h,
+        "hello",
+        "hello_addon.emit",
+        serde_json::json!({"topic": "hello_addon.ping", "payload": "hi"}),
+    )
+    .await
+    .unwrap();
+    let received = h
+        .plugins
+        .call_frontend(
+            h.user,
+            "hello",
+            "event".into(),
+            serde_json::json!({}),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(received, serde_json::json!(r#"hello_addon.ping "hi""#));
+}
+
+#[tokio::test]
+async fn a_crash_in_a_called_function_stops_only_that_plugin() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    let crashed = call_function(&h, "hello_addon", "hello.crash", serde_json::json!({})).await;
+    let provider = h
+        .plugins
+        .call_frontend(
+            h.user,
+            "hello",
+            "greet".into(),
+            serde_json::json!({}),
+            None,
+            None,
+            false,
+        )
+        .await;
+    let caller = h
+        .plugins
+        .call_frontend(
+            h.user,
+            "hello_addon",
+            "greet".into(),
+            serde_json::json!({}),
+            None,
+            None,
+            false,
+        )
+        .await;
+    let logs = h.plugins.logs(h.user, "hello").await.unwrap();
+
+    assert!(crashed.is_err());
+    assert!(matches!(provider, Err(PluginError::NotFound(_))));
+    assert!(caller.is_ok(), "{caller:?}");
+    assert!(logs[0].message.starts_with("Plugin stopped"), "{logs:#?}");
 }
 
 #[tokio::test]
@@ -2323,7 +2585,7 @@ async fn a_listed_plugin_installs_from_its_pinned_release() {
     let h = harness().await;
     let dir = fresh_dir();
     let zip = hello_release().await;
-    let index = serve_index(zip.clone(), sha256(&zip), "0.1.0").await;
+    let index = serve_index(zip.clone(), sha256(&zip), "0.3.0").await;
     // An index that can't be read doesn't hide the ones that can.
     let dead = "http://127.0.0.1:1/index.json".to_owned();
     let plugins = service(&h, dir.clone(), with_indexes(vec![dead.clone(), index]));
@@ -2353,7 +2615,7 @@ async fn a_release_swapped_after_review_is_refused() {
     let h = harness().await;
     let dir = fresh_dir();
     let zip = hello_release().await;
-    let index = serve_index(zip, "0".repeat(64), "0.1.0").await;
+    let index = serve_index(zip, "0".repeat(64), "0.3.0").await;
     let plugins = service(&h, dir.clone(), with_indexes(vec![index]));
 
     let result = plugins.install_listed(h.user, "hello", None).await.err();
@@ -2410,4 +2672,45 @@ async fn a_zip_that_isnt_the_listed_plugin_is_refused() {
         "{result:?}"
     );
     assert!(!dir.join("hello@0.1.0").exists());
+}
+
+#[tokio::test]
+async fn imports_go_to_the_plugin_for_their_host() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+
+    let file = h
+        .plugins
+        .import(h.user, "https://chub.ai/characters/a")
+        .await;
+    let elsewhere = h.plugins.import(h.user, "https://example.org/a.png").await;
+
+    assert_eq!(
+        file.unwrap().unwrap(),
+        b"imported https://chub.ai/characters/a"
+    );
+    assert!(elsewhere.is_none());
+}
+
+#[tokio::test]
+async fn a_later_plugin_importing_from_the_same_host_is_warned() {
+    let h = harness().await;
+    h.plugins.enable(h.user, "hello").await.unwrap();
+    h.plugins.enable(h.user, "hello_addon").await.unwrap();
+
+    h.plugins.prompt_build(h.user, None, prompt()).await;
+    let first = h.plugins.logs(h.user, "hello").await.unwrap();
+    let later = h.plugins.logs(h.user, "hello_addon").await.unwrap();
+
+    use PluginLogSource::Host;
+    assert!(
+        logged(
+            &later,
+            Host,
+            PluginLogLevel::Warn,
+            "`hello` already defines `chub.ai`"
+        ),
+        "{later:#?}"
+    );
+    assert!(!logged(&first, Host, PluginLogLevel::Warn, "chub.ai"));
 }

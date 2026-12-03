@@ -7,7 +7,7 @@
 	import { marketplaceStore, shownVersion } from '#lib/stores/marketplace.svelte.js';
 	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
 	import { configStore } from '#lib/stores/serverConfig.svelte.js';
-	import { canInstall, change, installListed } from './actions.svelte.js';
+	import { canInstall, change, installListed, problemText } from './actions.svelte.js';
 	import PluginDetail from './PluginDetail.svelte';
 
 	let { handle }: { handle: string } = $props();
@@ -51,7 +51,7 @@
 				<button
 					type="button"
 					class:on={mine.enabled}
-					disabled={busy}
+					disabled={busy || (!mine.enabled && !!mine.problem)}
 					onclick={() => act(() => api.plugins.toggle(handle, !mine.enabled))}
 				>
 					{#if mine.enabled}<Check size={14} /> {t.plugins.enabled}{:else}{t.plugins.enable}{/if}
@@ -77,6 +77,7 @@
 			{/if}
 		{/snippet}
 		{#snippet notice()}
+			{#if mine?.problem}<p class="muted">{problemText(mine.problem)}</p>{/if}
 			{#if !listed.offered}
 				<p class="muted">{t.plugins.noCompatible}</p>
 			{:else if !mine && !canInstall()}

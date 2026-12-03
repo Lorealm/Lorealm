@@ -11,6 +11,7 @@
 		"loadCast": "Kunne ikke laste rollebesetningen",
 		"startChat": "Kunne ikke starte chatten",
 		"editMessage": "Kunne ikke redigere melding",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "Kunne ikke bytte melding",
 		"deleteMessage": "Kunne ikke slette melding",
 		"deleteConversation": "Kunne ikke slette samtale",

@@ -29,10 +29,7 @@ impl StorageManager {
         let mut last_error = None;
 
         for backend_config in &config.backends {
-            info!(
-                "Attempting to initialize storage backend: {:?}",
-                backend_config
-            );
+            info!(kind = backend_config.kind(), "initializing storage backend");
 
             match Self::create_backend(backend_config).await {
                 Ok(mut backend) => {

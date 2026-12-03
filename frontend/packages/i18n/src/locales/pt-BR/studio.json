@@ -1,7 +1,8 @@
 {
 	"nav": {
 		"noRealm": "Nenhum",
-		"import": "Importar"
+		"import": "Importar",
+		"importLink": "From link"
 	},
 	"list": {
 		"search": "Pesquisar…",

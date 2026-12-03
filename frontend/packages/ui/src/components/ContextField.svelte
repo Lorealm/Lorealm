@@ -23,7 +23,8 @@
 		weaver = true,
 		surface = 'elevated',
 		dialect = 'template',
-		profile
+		profile,
+		editorKind
 	}: {
 		label?: string;
 		value: string;
@@ -52,6 +53,8 @@
 		dialect?: WeaverDialect;
 		/** Which host the source will run in, for accurate diagnostics. */
 		profile?: WeaverProfile;
+		/** See {@link FieldShell}'s `editorKind`. */
+		editorKind?: string;
 	} = $props();
 </script>
 
@@ -94,7 +97,15 @@
 	{/if}
 {/snippet}
 
-<FieldShell {label} {hint} {maximizable} {fill} tokenText={tokens ? value : undefined} {editor} />
+<FieldShell
+	{label}
+	{hint}
+	{maximizable}
+	{fill}
+	tokenText={tokens ? value : undefined}
+	{editor}
+	{editorKind}
+/>
 
 <style>
 	.plain {

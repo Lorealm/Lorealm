@@ -34,7 +34,9 @@
 		"stopPlugin": "{name}を停止",
 		"stopGenerating": "生成を停止",
 		"commands": "コマンド",
-		"removeAction": "Remove {label}"
+		"removeAction": "Remove {label}",
+		"removeImage": "Remove image",
+		"uploadingImage": "Uploading image…"
 	},
 	"message": {
 		"you": "あなた",
@@ -43,10 +45,13 @@
 		"ranCommand": "/{name} を実行しました",
 		"inspectContext": "コンテキストを調べる",
 		"continue": "この返信を続ける",
+		"showWidgets": "Show widgets here",
 		"thoughts": "思考",
 		"thinking": "思考中…",
 		"swipe": "スワイプ",
-		"confirmDelete": "Delete this message and its replies?"
+		"confirmDelete": "Delete this message and its replies?",
+		"image": "Attached image",
+		"closeImage": "Close"
 	},
 	"setup": {
 		"title": "Lorealmへようこそ",
@@ -137,6 +142,9 @@
 		},
 		"rawHint": "コンテキストを生のテキストで表示",
 		"raw": "生データ",
+		"squashHint": "Show adjacent messages from the same role merged into one",
+		"squash": "Squash",
+		"stateRawHint": "Show persistent state as raw key/value pairs instead of a tree",
 		"noTraceLong": "このメッセージにはコンテキストのトレースがありません。トレースが記録されるのは、weaverパイプライン経由で生成されたターンのみです。",
 		"noContextBlocks": "このターンでは、パイプラインがコンテキストブロックを生成しませんでした。",
 		"msgs": "{count, number} 件のメッセージ",
@@ -184,6 +192,21 @@
 		"messages": "{count, plural, other {# 件のメッセージ}}",
 		"delete": "会話を削除",
 		"loading": "読み込み中…",
-		"empty": "このキャラクターとの会話はまだありません。"
+		"empty": "このキャラクターとの会話はまだありません。",
+		"rename": "Rename conversation",
+		"titleLabel": "Conversation title",
+		"renameFailed": "Could not rename conversation",
+		"export": "Export conversation",
+		"exportLorealm": "Lorealm file (keeps every branch)",
+		"exportSillyTavern": "SillyTavern chat",
+		"exportFailed": "Could not export conversation",
+		"exportTitle": "Export {name} for SillyTavern",
+		"fileLabel": "Lorealm conversation",
+		"sillyTavernLabel": "SillyTavern chat",
+		"chatFileLabel": "SillyTavern chat or Lorealm conversation",
+		"fileFallback": "conversation",
+		"import": "Import a chat from SillyTavern or Lorealm",
+		"importFailed": "Could not import conversation",
+		"importedWithNotes": "Conversation imported, with some things left out"
 	}
 }

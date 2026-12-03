@@ -11,6 +11,7 @@
 		"loadCast": "No se pudo cargar el reparto",
 		"startChat": "No se pudo iniciar el chat",
 		"editMessage": "No se pudo editar el mensaje",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "No se pudo cambiar el mensaje",
 		"deleteMessage": "No se pudo eliminar el mensaje",
 		"deleteConversation": "No se pudo eliminar la conversación",

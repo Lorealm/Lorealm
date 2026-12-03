@@ -11,6 +11,7 @@
 		"loadCast": "キャストを読み込めませんでした",
 		"startChat": "チャットを開始できませんでした",
 		"editMessage": "メッセージを編集できませんでした",
+		"attachImage": "Failed to attach image",
 		"switchMessage": "メッセージを切り替えられませんでした",
 		"deleteMessage": "メッセージを削除できませんでした",
 		"deleteConversation": "会話を削除できませんでした",

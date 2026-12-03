@@ -30,10 +30,12 @@ import type {
 import type {
 	ConversationMetadata,
 	ChatEdit,
+	ChatFileFormat,
 	ChatStreamEvent,
 	ConversationMessage,
 	FullConversation,
 	StartChatRequest,
+	StoredImage,
 	TurnRequest
 } from '#lib/types/conversation.js';
 import type { JsonValue, Snowflake } from '#lib/types/core.js';
@@ -55,7 +57,8 @@ import type {
 	PluginCallSlot,
 	PluginEvent,
 	PluginLog,
-	PluginSettings
+	PluginSettings,
+	SettingsItem
 } from '#lib/types/plugins.js';
 import type {
 	Blueprint,
@@ -323,7 +326,6 @@ export function createApiClient(platform: PlatformAPI) {
 				http.putBlob<AvatarUpdateResponse>(`/api/v1/characters/${characterId}/image`, update),
 			import: (card: Blob, options: ImportOptions = {}) =>
 				http.putBlob<ImportCharResponse>(`/api/v1/characters/import${importQuery(options)}`, card),
-			/** Imports every card in one request. Results come back in the order given. */
 			importBatch: (cards: Blob[], options: ImportOptions = {}) =>
 				http.putBlob<ImportCharResponse>(
 					`/api/v1/characters/importBatch${importQuery(options)}`,
@@ -340,12 +342,27 @@ export function createApiClient(platform: PlatformAPI) {
 					http.get(`/api/v1/characters/${characterId}/versions/${versionId}/image`)
 			}
 		},
+		blobs: {
+			putImage: (image: Blob) => http.putBlob<StoredImage>('/api/v1/blobs', image)
+		},
 		chat: {
 			list: () => http.get<Array<ConversationMetadata>>('/api/v1/chat'),
 			start: (request: StartChatRequest) => http.post<FullConversation>('/api/v1/chat', request),
 			get: (conversation_id: Snowflake, full: boolean) =>
 				http.get<FullConversation>(`/api/v1/chat/${conversation_id}?full=${full}`),
 			delete: (conversation_id: Snowflake) => http.delete(`/api/v1/chat/${conversation_id}`),
+			rename: (conversation_id: Snowflake, title: string | null) =>
+				http.patch(`/api/v1/chat/${conversation_id}`, { title }),
+			export: (conversation_id: Snowflake, format: ChatFileFormat) =>
+				http.get<{ content: string; warnings: ExportWarning[] }>(
+					`/api/v1/chat/${conversation_id}/export?format=${format}`
+				),
+			import: (character_id: Snowflake, format: ChatFileFormat, content: string) =>
+				http.post<{ id: Snowflake; warnings: ExportWarning[] }>('/api/v1/chat/import', {
+					character_id,
+					format,
+					content
+				}),
 			setAuthorNote: (conversation_id: Snowflake, author_note: string) =>
 				http.patch(`/api/v1/chat/${conversation_id}/author-note`, { author_note }),
 			/** Start a playthrough of a realm. */
@@ -464,6 +481,8 @@ export function createApiClient(platform: PlatformAPI) {
 				http.post<InstallReport>(`/api/v1/plugins/marketplace/${handle}/install`, {}),
 			toggle: (handle: string, enabled: boolean) =>
 				http.patch(`/api/v1/plugins/${handle}`, { enabled }),
+			/** Saves the order of every installed plugin. */
+			order: (order: string[]) => http.put('/api/v1/plugins', { order }),
 			/** To the latest installed version when `version` is left out. */
 			update: (handle: string, version?: string) =>
 				http.post(`/api/v1/plugins/${handle}/update`, { version }),
@@ -481,6 +500,9 @@ export function createApiClient(platform: PlatformAPI) {
 			settings: (handle: string) => http.get<PluginSettings>(`/api/v1/plugins/${handle}/settings`),
 			saveSettings: (handle: string, values: Record<string, unknown>) =>
 				http.put(`/api/v1/plugins/${handle}/settings`, values),
+			/** The settings layout for what the user has entered so far. */
+			settingsLayout: (handle: string, values: Record<string, unknown>) =>
+				http.post<SettingsItem[] | null>(`/api/v1/plugins/${handle}/settings/layout`, values),
 			/** A slot entry's HTML. */
 			frontendEntry: async (handle: string, entry: string) =>
 				(
@@ -488,10 +510,6 @@ export function createApiClient(platform: PlatformAPI) {
 				).text(),
 			/**
 			 * A call from the plugin's frontend to its own backend.
-			 *
-			 * `slot` says
-			 * where the call came from: which conversation and message it is
-			 * showing, and whether the user is waiting for the answer.
 			 */
 			call: (handle: string, name: string, args: JsonValue, slot: PluginCallSlot) =>
 				http.post<JsonValue>(`/api/v1/plugins/${handle}/call`, {
@@ -514,6 +532,10 @@ export function createApiClient(platform: PlatformAPI) {
 			toggle: (widget_id: Snowflake, enabled: boolean) =>
 				http.patch(`/api/v1/widgets/${widget_id}`, { enabled }),
 			delete: (widget_id: Snowflake) => http.delete(`/api/v1/widgets/${widget_id}`)
+		},
+		imports: {
+			/** The file at `url`, from a plugin that imports from its host or the server's allowed hosts. */
+			fetch: (url: string) => http.getBlob(`/api/v1/imports/fetch?url=${encodeURIComponent(url)}`)
 		},
 		transfer: {
 			export: (kind: TransferKind, id: Snowflake) =>
@@ -610,6 +632,9 @@ export function createApiClient(platform: PlatformAPI) {
 				remove: (id: Snowflake, userId: Snowflake) =>
 					http.delete<void>(`/api/v1/roles/${id}/members/${userId}`)
 			}
+		},
+		backups: {
+			create: () => http.post<{ name: string }>('/api/v1/backups')
 		},
 		config: {
 			getAll: () => http.get<ServerConfig>('/api/v1/config'),

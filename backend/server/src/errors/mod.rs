@@ -198,7 +198,7 @@ impl AppError {
             };
         }
 
-        tracing::debug!("[ERROR] {}: {err}", err.code());
+        tracing::debug!(code = err.code(), "request failed: {err}");
 
         Self::Domain {
             status: err.status(),
@@ -214,7 +214,8 @@ impl AppError {
     /// Additionally logs the internal detail of [`AppError::Internal`].
     pub fn response_body(&self) -> serde_json::Value {
         if let Self::Internal { internal } = self {
-            tracing::error!("[ERROR] internal: {internal}");
+            let detail = crate::telemetry::redact::urls(internal);
+            tracing::error!(%detail, "internal error");
         }
 
         let mut body = json!({

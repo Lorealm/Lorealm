@@ -69,6 +69,17 @@ impl ConversationStorage for MemoryStorage {
         Ok(())
     }
 
+    async fn set_title(&self, id: Snowflake, title: Option<&str>) -> Result<(), StorageError> {
+        let mut conversations = self.conversations.write().await;
+        let conv = conversations
+            .get_mut(&id)
+            .ok_or_else(|| StorageError::NotFound(format!("Conversation {id} not found")))?;
+
+        conv.title = title.map(str::to_string);
+        conv.updated_at = Utc::now();
+        Ok(())
+    }
+
     async fn set_author_note(&self, id: Snowflake, note: &str) -> Result<(), StorageError> {
         let mut conversations = self.conversations.write().await;
         let conv = conversations
@@ -83,13 +94,18 @@ impl ConversationStorage for MemoryStorage {
     async fn delete_conversation(&self, id: Snowflake) -> Result<bool, StorageError> {
         let removed = self.conversations.write().await.remove(&id).is_some();
         if removed {
-            let mut messages = self.messages.write().await;
-            messages.retain(|_, m| m.conversation_id != id);
-            self.message_contexts
-                .write()
-                .await
-                .retain(|message_id, _| messages.contains_key(message_id));
-            drop(messages);
+            let deleted: HashSet<Snowflake> = {
+                let mut messages = self.messages.write().await;
+                let deleted = messages
+                    .values()
+                    .filter(|m| m.conversation_id == id)
+                    .map(|m| m.id)
+                    .collect();
+                messages.retain(|_, m| m.conversation_id != id);
+                deleted
+            };
+            self.forget_messages(&deleted).await;
+            self.conversation_revisions.write().await.remove(&id);
             self.conversation_casts.write().await.remove(&id);
         }
         Ok(removed)
@@ -275,6 +291,30 @@ impl ConversationStorage for MemoryStorage {
         Ok(())
     }
 
+    async fn conversation_revision(&self, id: Snowflake) -> Result<Option<i64>, StorageError> {
+        if !self.conversations.read().await.contains_key(&id) {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.conversation_revisions
+                .read()
+                .await
+                .get(&id)
+                .copied()
+                .unwrap_or(0),
+        ))
+    }
+
+    async fn bump_conversation_revision(&self, id: Snowflake) -> Result<Option<i64>, StorageError> {
+        if !self.conversations.read().await.contains_key(&id) {
+            return Ok(None);
+        }
+        let mut revisions = self.conversation_revisions.write().await;
+        let revision = revisions.entry(id).or_default();
+        *revision += 1;
+        Ok(Some(*revision))
+    }
+
     async fn get_message_context(
         &self,
         message_id: Snowflake,
@@ -315,10 +355,7 @@ impl ConversationStorage for MemoryStorage {
             }
             deleted = subtree.into_iter().collect();
         }
-        self.message_contexts
-            .write()
-            .await
-            .retain(|message_id, _| !deleted.contains(message_id));
+        self.forget_messages(&deleted).await;
 
         let mut conversations = self.conversations.write().await;
         if let Some(conv) = conversations.get_mut(&conversation_id)

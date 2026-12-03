@@ -168,14 +168,14 @@ impl ConnectionStorage for SqliteStorage {
         &self,
         user_id: Snowflake,
     ) -> Result<Option<Snowflake>, StorageError> {
-        let id: Option<Snowflake> = sqlx::query_scalar(
+        let id: Option<Option<Snowflake>> = sqlx::query_scalar(
             "SELECT active_connection_profile_id FROM user_settings WHERE user_id = $1",
         )
         .bind(user_id)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
 
-        Ok(id)
+        Ok(id.flatten())
     }
 
     async fn set_active_profile(

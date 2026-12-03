@@ -12,6 +12,8 @@
 	import type { Snowflake } from '#lib/types/core.js';
 	import type { UserSession } from '#lib/types/user.js';
 	import { getPlatformApi } from '#lib/core/context.js';
+	import { pluginsStore } from '#lib/stores/plugins.svelte.js';
+	import PluginSlotView from '#lib/components/PluginSlotView.svelte';
 
 	const user = $derived(currentUser.user);
 	const avatar = $derived(blobUrl(user?.avatar_uri));
@@ -35,6 +37,10 @@
 
 	$effect(() => {
 		void currentUser.loadSessions().catch(report);
+	});
+
+	$effect(() => {
+		void pluginsStore.load();
 	});
 
 	function report(e: unknown) {
@@ -227,6 +233,10 @@
 				</div>
 			{/each}
 		</div>
+
+		{#each pluginsStore.slots('profile') as slot (slot.key)}
+			<PluginSlotView {slot} />
+		{/each}
 
 		<form class="password" onsubmit={changePassword}>
 			<h3>{t.settings.profile.password}</h3>

@@ -4,14 +4,14 @@ wit_bindgen::generate!({
 });
 
 use lorealm::plugin::host::{
-    active_persona, delete_data, emit, generate, http_fetch, load_data, log, messages,
-    persist_data, register_command, register_hook, register_processor, register_source_node,
-    send_frontend, settings, subscribe, unsubscribe,
+    active_persona, call_function, delete_data, emit, generate, http_fetch, load_data, log,
+    messages, persist_data, register_command, register_hook, register_processor,
+    register_source_node, send_frontend, settings, store_image, subscribe, unsubscribe,
 };
 use lorealm::plugin::types::{
-    Block, CommandCall, CommandSignature, CustomEvent, Finalizing, FrontendCall, Generated, Hook,
-    HttpRequest, Level, LorebookActivation, LorebookEntry, Message, MessageRange, Param,
-    ProcessorCall, ProcessorSignature, PromptAssembly, Role, SourceCall, SourceNode,
+    Block, CommandCall, CommandSignature, CustomEvent, Finalizing, FrontendCall, FunctionCall,
+    Generated, Hook, HttpRequest, Level, LorebookActivation, LorebookEntry, Message, MessageRange,
+    Param, ProcessorCall, ProcessorSignature, PromptAssembly, Role, SourceCall, SourceNode,
     ToolInvocation, ToolOutput, TurnEnded, TurnStarted, UserInput, ValueType, Verdict,
 };
 use serde_json::Value;
@@ -119,6 +119,15 @@ impl Guest for Hello {
                     )?;
                     Ok(Response::Frontend("null".into()))
                 }
+                // Calls `function` with `args`.
+                "call" => {
+                    let args: Value = serde_json::from_str(&args).map_err(|e| e.to_string())?;
+                    let function = args["function"].as_str().unwrap_or_default();
+                    Ok(Response::Frontend(call_function(
+                        function,
+                        &args["args"].to_string(),
+                    )?))
+                }
                 // Sends `args` back to the frontend as `echo`.
                 "send" => {
                     send_frontend("echo", &args)?;
@@ -187,8 +196,42 @@ impl Guest for Hello {
                         &response.body,
                     ))))
                 }
+                // Stores `text` as an image and answers with its URI.
+                "store_image" => {
+                    let args: Value = serde_json::from_str(&args).map_err(|e| e.to_string())?;
+                    let text = args["text"].as_str().unwrap_or_default();
+                    Ok(Response::Frontend(json(&store_image(text.as_bytes())?)))
+                }
                 other => Err(format!("unknown frontend call `{other}`")),
             },
+            Event::Function(FunctionCall {
+                caller, name, args, ..
+            }) => {
+                let args: Value = serde_json::from_str(&args).map_err(|e| e.to_string())?;
+                match name.as_str() {
+                    "greet" => {
+                        let name = args["name"].as_str().unwrap_or("stranger");
+                        Ok(Response::Function(json(&format!(
+                            "Hello, {name}! (from {caller})"
+                        ))))
+                    }
+                    "fail" => Err("failed on purpose".into()),
+                    "crash" => panic!("crashed on purpose"),
+                    "emit" => {
+                        emit(
+                            args["topic"].as_str().unwrap_or_default(),
+                            &args["payload"].to_string(),
+                        )?;
+                        Ok(Response::Function("null".into()))
+                    }
+                    // Calls `function` with `args` in turn.
+                    "call" => Ok(Response::Function(call_function(
+                        args["function"].as_str().unwrap_or_default(),
+                        &args["args"].to_string(),
+                    )?)),
+                    other => Err(format!("unknown function `{other}`")),
+                }
+            }
             Event::Custom(CustomEvent { topic, payload }) => {
                 persist_data("event", format!("{topic} {payload}").as_bytes())?;
                 // Test control: sends it on again, forever.
@@ -264,7 +307,7 @@ impl Guest for Hello {
                 log(Level::Info, "shutting down");
                 Ok(Response::Shutdown)
             }
-            // Test control: refuses `deny me`.
+            Event::Import(url) => Ok(Response::Import(format!("imported {url}").into_bytes())),
             Event::UserMessage(UserInput { content, .. }) => {
                 Ok(Response::UserMessage(match content.as_str() {
                     "deny me" => Verdict::Deny("denied on purpose".into()),

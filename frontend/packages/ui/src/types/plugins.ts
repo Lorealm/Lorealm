@@ -4,7 +4,15 @@ import type { JsonValue, Snowflake } from './core.js';
 export interface PluginSettings {
 	inputs: InputSpec[];
 	values: Record<string, unknown>;
+	layout: SettingsItem[] | null;
 }
+
+export type SettingsItem =
+	| string
+	| { Group: [title: string, items: SettingsItem[]] }
+	| { Row: SettingsItem[] }
+	| { Column: SettingsItem[] }
+	| { Tabs: { Tab: [title: string, items: SettingsItem[]] }[] };
 
 /** Where a plugin's frontend call came from. */
 export interface PluginCallSlot {
@@ -72,9 +80,17 @@ export interface InstalledPlugin {
 	has_settings: boolean;
 	/** Where it may send requests. */
 	hosts: string[];
+	/** The hosts it imports links from. */
+	import_hosts: string[];
 	/** Installed for development. */
 	dev: boolean;
+	/** Why the server can't load it. */
+	problem: PluginProblem | null;
+	/** The plugins it loads after. */
+	load_after: string[];
 }
+
+export type PluginProblem = { kind: 'api'; api: string } | { kind: 'broken' };
 
 /** One release of a plugin the marketplace lists. */
 export interface ListedVersion {
@@ -90,6 +106,8 @@ export interface ListedVersion {
 	permissions: string[];
 	/** Where it may send requests. */
 	hosts: string[];
+	/** The hosts it imports links from. */
+	import_hosts: string[];
 }
 
 /** A plugin the marketplace lists. */

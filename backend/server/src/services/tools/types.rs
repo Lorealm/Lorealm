@@ -13,6 +13,7 @@ use weaver_lang::{CompiledTemplate, Registry, Value as WeaverValue};
 use crate::services::chat::AttachmentSpec;
 use crate::services::module::ModuleExports;
 use crate::services::tools::{Actor, EventSink, RealmVariables, ToolContext, ToolStatePool};
+use crate::services::variables::Variables;
 use crate::util::weaver::{json_to_weaver, weaver_to_json};
 
 /// Which tools a turn exposes and on whose behalf they run.
@@ -26,8 +27,8 @@ pub struct ToolPolicy {
     pub attachments: Vec<AttachmentSpec>,
     pub conversation: Option<Snowflake>,
     pub cancel: Option<CancellationToken>,
-    /// Modules the realm imports, loaded alongside the enabled ones.
     pub modules: Vec<Snowflake>,
+    pub variables: Variables,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +69,7 @@ pub struct CompiledUserTool {
     actor: Option<Actor>,
     realm: Option<RealmVariables>,
     modules: ModuleExports,
+    variables: Variables,
 }
 
 impl From<lorealm_storage::models::UserTool> for ToolSignature {
@@ -100,12 +102,18 @@ impl CompiledUserTool {
             actor,
             realm,
             modules: ModuleExports::default(),
+            variables: Variables::default(),
         })
     }
 
     /// Mount the modules' value scopes for the body.
     pub fn with_modules(mut self, modules: ModuleExports) -> Self {
         self.modules = modules;
+        self
+    }
+
+    pub fn with_variables(mut self, variables: Variables) -> Self {
+        self.variables = variables;
         self
     }
 }
@@ -146,11 +154,12 @@ impl Tool for CompiledUserTool {
         let ctx = ToolContext::new(cmd, Arc::clone(&self.state))
             .with_actor(self.actor.clone())
             .with_realm(self.realm.clone())
-            .with_modules(Arc::clone(&self.modules));
+            .with_modules(Arc::clone(&self.modules))
+            .with_variables(self.variables.clone());
 
         let body = Arc::clone(&self.body);
         let registry = Arc::clone(&self.registry);
-        let evaluated = tokio::task::spawn_blocking(move || {
+        let evaluated = crate::telemetry::spawn_blocking(move || {
             let mut ctx = ctx;
             body.evaluate_value(&mut ctx, &registry)
         })

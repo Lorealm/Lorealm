@@ -14,11 +14,11 @@ use lorealm_providers::{
     OpenRouterProvider, VertexAuth, VertexOptions, VertexProvider,
 };
 use lorealm_storage::{
-    Storage,
+    BlobStore, Storage,
     models::{
-        AGENTS_SCOPE, AgentAccess, AgentGrant, AgentKind, AgentSpec, ChatRole, Conversation,
-        ConversationMessage, ConversationMetadata, RealmAgent, RealmCast, RealmConfig, Snowflake,
-        StateDelta, WidgetPlacement,
+        AGENTS_SCOPE, AgentAccess, AgentGrant, AgentKind, AgentSpec, BlobId, Character, ChatRole,
+        Conversation, ConversationMessage, ConversationMetadata, RealmAgent, RealmCast,
+        RealmConfig, Snowflake, StateDelta, WidgetPlacement,
     },
 };
 use serde_json::json;
@@ -29,13 +29,15 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     errors::{CharacterError, ChatError, RealmError, TargetType},
     services::{
+        cards::export::ExportWarning,
         character::CharacterService,
         chat::{
-            ActionSpec, ActiveWidgets, CancelGuard, DisplayCast, FullConversation, Prepared,
-            PromptMessage,
+            ActionSpec, ActiveWidgets, CancelGuard, ChatFormat, DisplayCast, ExportedChat,
+            FullConversation, Prepared, PromptMessage,
             perceive::perceive,
+            sillytavern,
             stage::Stage,
-            weaver,
+            transfer, weaver,
             widgets::{
                 AttachmentSpec, InferEvent, ToolCallRecord, WidgetInstance, WidgetRenderer,
                 WidgetSink, render_widgets,
@@ -61,11 +63,14 @@ use crate::{
         variables::{VariableContext, VariableRegistry},
         weaver::{WeaverHost, WeaverProfile},
     },
-    util::context_eval::{ContextEvalResult, ContextEvaluator, TokenCounter, squash_messages},
+    telemetry::InstrumentStream,
+    util::context_eval::{ContextEvalResult, ContextEvaluator, squash_messages},
 };
+use tracing::Instrument;
 
 pub struct ChatService {
     pub(super) storage: Arc<dyn Storage>,
+    blob: Arc<dyn BlobStore>,
     snowflake: Arc<SnowflakeService>,
     pub(super) conversations: Arc<ConversationService>,
     pub(super) characters: Arc<CharacterService>,
@@ -75,14 +80,10 @@ pub struct ChatService {
     tools: Arc<UserToolService>,
     tokenizers: Arc<TokenizerService>,
     sources: Arc<SourceRegistry>,
-    variables: Arc<VariableRegistry>,
+    pub(super) variables: Arc<VariableRegistry>,
     pub(super) plugins: Arc<PluginService>,
     pub(super) schedule: Arc<Schedule>,
     cancellations: Arc<DashMap<Snowflake, CancellationToken>>,
-    /// A handle back to itself, for the `$[generate]` a tool body may call.
-    ///
-    /// The generate commands hold an owned `'static` handle, which `&self`
-    /// cannot provide, and a strong reference here would be a cycle.
     me: OnceLock<Weak<ChatService>>,
 }
 
@@ -90,6 +91,7 @@ impl ChatService {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         storage: Arc<dyn Storage>,
+        blob: Arc<dyn BlobStore>,
         snowflake: Arc<SnowflakeService>,
         conversations: Arc<ConversationService>,
         characters: Arc<CharacterService>,
@@ -104,6 +106,7 @@ impl ChatService {
     ) -> Self {
         Self {
             storage,
+            blob,
             snowflake,
             conversations,
             characters,
@@ -190,8 +193,8 @@ impl ChatService {
     ) -> Result<Vec<ConversationMessage>, ChatError> {
         let _convo = self.get_conversation(conversation_id, user_id).await?;
         let messages = self
-            .storage
-            .get_path_to(conversation_id, message_id)
+            .conversations
+            .path_to(conversation_id, message_id)
             .await?;
 
         Ok(messages)
@@ -245,6 +248,52 @@ impl ChatService {
         greeting_id: Snowflake,
         author_note: String,
     ) -> Result<FullConversation, ChatError> {
+        let (version_id, character, cast) = self
+            .character_cast(user_id, character_id, version_id)
+            .await?;
+        let greeting = character
+            .definition
+            .greetings
+            .iter()
+            .find(|g| g.id == greeting_id)
+            .ok_or(ChatError::NotFound(TargetType::Greeting, greeting_id))?;
+
+        let convo = self
+            .create_conversation(
+                user_id,
+                Some((character_id, version_id)),
+                None,
+                None,
+                author_note,
+                &cast,
+            )
+            .await?;
+        let opening = self
+            .conversations
+            .append_message(
+                convo.id,
+                ChatRole::Assistant,
+                greeting.text.clone(),
+                json!({ "handle": "char", "agent_name": character.definition.name }),
+            )
+            .await?;
+
+        Ok(FullConversation {
+            metadata: Conversation {
+                active_leaf_id: Some(opening.id),
+                ..convo
+            },
+            messages: vec![opening],
+        })
+    }
+
+    /// The cast of a one-on-one chat: the user's persona and the character.
+    async fn character_cast(
+        &self,
+        user_id: Snowflake,
+        character_id: Snowflake,
+        version_id: Option<Snowflake>,
+    ) -> Result<(Snowflake, Character, RealmCast), ChatError> {
         let version_id = match version_id {
             Some(id) => id,
             None => self.characters.get_latest_version_id(character_id).await?,
@@ -253,12 +302,6 @@ impl ChatService {
             .characters
             .load_version(character_id, version_id, user_id)
             .await?;
-        let greeting = character
-            .definition
-            .greetings
-            .iter()
-            .find(|g| g.id == greeting_id)
-            .ok_or(ChatError::NotFound(TargetType::Greeting, greeting_id))?;
         let active_persona = self.state.get_active_persona(user_id).await?;
         let you = self
             .personas
@@ -311,34 +354,7 @@ impl ChatService {
             },
             modules: Vec::new(),
         };
-
-        let convo = self
-            .create_conversation(
-                user_id,
-                Some((character_id, version_id)),
-                None,
-                None,
-                author_note,
-                &cast,
-            )
-            .await?;
-        let opening = self
-            .conversations
-            .append_message(
-                convo.id,
-                ChatRole::Assistant,
-                greeting.text.clone(),
-                json!({ "handle": "char", "agent_name": character.definition.name }),
-            )
-            .await?;
-
-        Ok(FullConversation {
-            metadata: Conversation {
-                active_leaf_id: Some(opening.id),
-                ..convo
-            },
-            messages: vec![opening],
-        })
+        Ok((version_id, character, cast))
     }
 
     /// Start a playthrough of a realm, with the cast of its current version.
@@ -465,6 +481,12 @@ impl ChatService {
         };
         self.storage.create_conversation(&convo).await?;
         self.storage.put_cast(convo.id, cast).await?;
+        tracing::info!(
+            convo = %convo.id,
+            %user_id,
+            agents = cast.agents.len(),
+            "conversation created"
+        );
         Ok(convo)
     }
 
@@ -545,17 +567,28 @@ impl ChatService {
         user_id: Snowflake,
         at: Option<Snowflake>,
     ) -> Result<StatePool, ChatError> {
-        let agent = self.cast_member(convo_id, handle, user_id).await?;
+        let cast = self.cast(convo_id, user_id).await?;
+
+        let agent = cast
+            .agents
+            .iter()
+            .find(|a| a.handle == handle)
+            .ok_or_else(|| RealmError::NoSuchAgent(handle.to_string()))?;
+
         let path = match at {
             Some(message_id) => self.get_path_to(convo_id, message_id, user_id).await?,
             None => self.storage.get_active_path(convo_id).await?,
         };
+
         let ids: Vec<Snowflake> = path.iter().map(|m| m.id).collect();
         let world = self.state.reconstruct(&ids).await?.persistent;
 
         // Same projection the agent's own prompt sees
-        let mut slice = weaver::slice(&world, &weaver::read_scopes_of(&agent));
-        weaver::inject_self_alias(&agent, &mut slice);
+        let player = weaver::first_player(&cast);
+        let mut slice = weaver::slice(&world, &weaver::read_scopes_of(agent, player));
+
+        weaver::inject_self_alias(agent, &mut slice);
+
         Ok(slice)
     }
 
@@ -569,6 +602,7 @@ impl ChatService {
         let agent = self.cast_member(convo_id, handle, user_id).await?;
 
         let mut actions = Vec::new();
+
         for binding in self.tool_bindings(&agent).await? {
             let Some(tool) = self.bound_tool(binding.tool_id).await? else {
                 continue;
@@ -582,6 +616,7 @@ impl ChatService {
                 event_channel: binding.event_channel,
             });
         }
+
         Ok(actions)
     }
 
@@ -635,7 +670,133 @@ impl ChatService {
         self.get_conversation(convo_id, user_id).await?;
 
         self.storage.delete_conversation(convo_id).await?;
+        tracing::info!(convo = %convo_id, %user_id, "conversation deleted");
         Ok(())
+    }
+
+    /// Rename a conversation.
+    pub async fn rename_conversation(
+        &self,
+        convo_id: Snowflake,
+        user_id: Snowflake,
+        title: Option<String>,
+    ) -> Result<(), ChatError> {
+        self.get_conversation(convo_id, user_id).await?;
+        let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        self.storage.set_title(convo_id, title.as_deref()).await?;
+        Ok(())
+    }
+
+    /// Import a chat file as a new conversation with a character
+    pub async fn import_chat(
+        &self,
+        user_id: Snowflake,
+        character_id: Snowflake,
+        format: ChatFormat,
+        text: &str,
+    ) -> Result<(Snowflake, Vec<ExportWarning>), ChatError> {
+        let chat = match format {
+            ChatFormat::Lorealm => transfer::from_lorealm(text),
+            ChatFormat::Sillytavern => sillytavern::parse(text),
+        }
+        .map_err(ChatError::BadChatFile)?;
+        let (version_id, _, cast) = self.character_cast(user_id, character_id, None).await?;
+
+        let now = Utc::now();
+        let convo = Conversation {
+            id: self.snowflake.generate(),
+            user_id,
+            character_id: Some(character_id),
+            char_version_id: Some(version_id),
+            realm_id: None,
+            active_leaf_id: None,
+            title: chat.title,
+            author_note: chat.author_note,
+            created_at: chat.created_at.unwrap_or(now),
+            updated_at: now,
+        };
+        self.storage.create_conversation(&convo).await?;
+        self.storage.put_cast(convo.id, &cast).await?;
+
+        let ids: Vec<Snowflake> = chat
+            .messages
+            .iter()
+            .map(|_| self.snowflake.generate())
+            .collect();
+
+        let mut orders: HashMap<Option<usize>, i32> = HashMap::new();
+
+        let messages: Vec<ConversationMessage> = chat
+            .messages
+            .into_iter()
+            .zip(&ids)
+            .map(|(m, &id)| {
+                let order = orders.entry(m.parent).or_default();
+                *order += 1;
+                let at = m.created_at.unwrap_or(now);
+                ConversationMessage {
+                    id,
+                    conversation_id: convo.id,
+                    parent: m.parent.map(|p| ids[p]),
+                    role: m.role,
+                    content: m.content,
+                    order: *order - 1,
+                    metadata: m.metadata,
+                    created_at: at,
+                    updated_at: at,
+                }
+            })
+            .collect();
+
+        let leaf = chat.active_leaf.map(|i| ids[i]);
+
+        if let Err(e) = self.conversations.import(convo.id, &messages, leaf).await {
+            // Don't leave half a chat behind.
+            if let Err(cleanup) = self.storage.delete_conversation(convo.id).await {
+                tracing::warn!(
+                    "couldn't remove partly imported chat {}: {cleanup}",
+                    convo.id
+                );
+            }
+            return Err(e.into());
+        }
+        Ok((convo.id, chat.warnings))
+    }
+
+    /// Serialize a conversation with a character as a chat file.
+    pub async fn export_chat(
+        &self,
+        convo_id: Snowflake,
+        user_id: Snowflake,
+        format: ChatFormat,
+    ) -> Result<ExportedChat, ChatError> {
+        let convo = self.get_conversation(convo_id, user_id).await?;
+        if convo.character_id.is_none() {
+            return Err(ChatError::NotExportable);
+        }
+
+        let cast = self.cast_of(convo_id).await?;
+        let name_of = |pick: fn(&RealmAgent) -> bool, fallback: &str| {
+            cast.agents
+                .iter()
+                .find(|a| pick(a))
+                .map_or_else(|| fallback.to_owned(), |a| a.name.clone())
+        };
+
+        let user_name = name_of(|a| matches!(a.kind, AgentKind::Player), "User");
+        let char_name = name_of(|a| a.character_id.is_some(), "Character");
+
+        let messages = self.storage.list_messages(convo_id).await?;
+
+        Ok(match format {
+            ChatFormat::Lorealm => ExportedChat {
+                content: transfer::to_lorealm(&convo, Some(char_name), &messages),
+                warnings: Vec::new(),
+            },
+            ChatFormat::Sillytavern => {
+                sillytavern::render(&convo, &user_name, &char_name, &messages)
+            }
+        })
     }
 
     pub async fn set_author_note(
@@ -679,7 +840,9 @@ impl ChatService {
             .filter(|b| widgets.iter().all(|w| w.name != b.name))
             .cloned()
             .collect();
+
         widgets.extend(builtins);
+
         for &id in attached {
             if widgets.iter().any(|w| w.id == id) {
                 continue;
@@ -701,6 +864,7 @@ impl ChatService {
         let mut renders = Vec::new();
         let mut tools = Vec::new();
         let mut catalog = Vec::new();
+
         for w in widgets {
             if w.placement == WidgetPlacement::Attachment {
                 catalog.push(AttachmentSpec::from(&w));
@@ -718,6 +882,7 @@ impl ChatService {
                 }
             }
         }
+
         Ok(ActiveWidgets {
             prompts,
             renders,
@@ -727,6 +892,12 @@ impl ChatService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(
+        level = "debug",
+        name = "chat.assemble_context",
+        skip_all,
+        fields(turns = thread.len())
+    )]
     pub(super) async fn assemble_context(
         &self,
         spec: &AgentSpec,
@@ -741,14 +912,26 @@ impl ChatService {
         author_note: &str,
     ) -> Result<Prepared, ChatError> {
         let character = match spec.character {
-            Some((cid, cvid)) => Some(self.characters.load_version(cid, cvid, spec.owner).await?),
+            Some((cid, cvid)) => Some(
+                self.characters
+                    .load_version(cid, cvid, spec.owner)
+                    .instrument(tracing::debug_span!("context.load_character", character = %cid))
+                    .await?,
+            ),
             None => None,
         };
+
         let persona = match spec.persona_id {
-            Some(id) => Some(self.personas.get_persona(id, spec.owner).await?),
+            Some(id) => Some(
+                self.personas
+                    .get_persona(id, spec.owner)
+                    .instrument(tracing::debug_span!("context.load_persona", persona = %id))
+                    .await?,
+            ),
             None => None,
         };
-        let template = {
+
+        let template = async {
             let db = self
                 .storage
                 .get_template_owned(spec.template_id, spec.owner)
@@ -757,18 +940,51 @@ impl ChatService {
                     TargetType::ContextTemplate,
                     spec.template_id,
                 ))?;
-            ContextTemplate::from_db(db)?
-        };
-        let tokenizer = self
+            Ok::<_, ChatError>(ContextTemplate::from_db(db)?)
+        }
+        .instrument(tracing::debug_span!(
+            "context.load_template",
+            template = %spec.template_id
+        ))
+        .await?;
+
+        let counter = self
             .tokenizers
-            .load_kitoken_tokenizer(spec.tokenizer_id, spec.owner)
+            .load_counter(spec.tokenizer_id, spec.owner)
+            .instrument(tracing::debug_span!(
+                "context.load_tokenizer",
+                tokenizer = %spec.tokenizer_id
+            ))
             .await?;
+
+        let tokenizer = Arc::clone(&counter.tokenizer);
 
         let plugins = self
             .plugins
             .vocabulary_with(spec.owner, &cast.modules)
             .await;
-        let widget_renders = render_widgets(widget_renders, &baseline.persistent, plugins.as_ref());
+
+        let variables = tracing::debug_span!("context.variables").in_scope(|| {
+            self.variables
+                .snapshot(&VariableContext {
+                    character: character.as_ref(),
+                    persona: persona.as_ref(),
+                    cast: Some(cast),
+                    agent: Some(agent),
+                })
+                .housed(weaver::homes_of(cast, agent), &baseline.persistent)
+        });
+        let widget_renders =
+            tracing::debug_span!("context.render_widgets", widgets = widget_renders.len())
+                .in_scope(|| {
+                    render_widgets(
+                        widget_renders,
+                        &baseline.persistent,
+                        plugins.as_ref(),
+                        &variables,
+                    )
+                });
+
         let sources = match &plugins {
             Some(plugins) => {
                 let mut sources = (*self.sources).clone();
@@ -790,11 +1006,7 @@ impl ChatService {
                 lorebook_state: Mutex::new(None),
                 lorebook_ids: spec.lorebook_ids.as_deref(),
                 tokenizer: &tokenizer,
-                variables: self.variables.snapshot(&VariableContext {
-                    character: character.as_ref(),
-                    persona: persona.as_ref(),
-                    cast: Some(cast),
-                }),
+                variables,
                 widget_prompts,
                 widget_renders: &widget_renders,
                 author_note,
@@ -802,7 +1014,12 @@ impl ChatService {
                 actor: Some(weaver::actor_of(agent)),
                 realm: Some(view.clone()),
             };
-            let trace = assemble(&template, &sources, &ctx).await?;
+            let trace = assemble(&template, &sources, &ctx)
+                .instrument(tracing::debug_span!(
+                    "context.resolve",
+                    nodes = template.nodes.len()
+                ))
+                .await?;
             captured = ctx.lorebook_state.lock().await.take();
             trace
         };
@@ -810,21 +1027,33 @@ impl ChatService {
         let profile = self
             .connection
             .get_profile(spec.owner, spec.profile_id)
+            .instrument(tracing::debug_span!("context.load_profile"))
             .await?;
 
-        let mut evaluator =
-            ContextEvaluator::builder(Arc::clone(&tokenizer) as Arc<dyn TokenCounter>);
+        let mut evaluator = ContextEvaluator::builder(counter);
         if profile.token_budget > 0 {
             evaluator = evaluator.budget(profile.token_budget as u32);
         }
+
+        let evaluate = tracing::debug_span!(
+            "context.evaluate",
+            blocks = trace.len(),
+            budget = profile.token_budget,
+            tokens_kept = tracing::field::Empty,
+            tokens_trimmed = tracing::field::Empty,
+        );
         let ContextEvalResult {
             messages,
             trace,
             usage,
-        } = evaluator.build().evaluate(trace)?;
+        } = evaluate.in_scope(|| evaluator.build().evaluate(trace))?;
+        evaluate.record("tokens_kept", usage.kept.total());
+        evaluate.record("tokens_trimmed", usage.trimmed.total());
+
         let messages = self
             .plugins
             .prompt_build(spec.owner, conversation, messages)
+            .instrument(tracing::debug_span!("context.prompt_build"))
             .await;
 
         Ok(Prepared {
@@ -843,6 +1072,7 @@ impl ChatService {
         convo_id: Snowflake,
     ) -> Option<(CancellationToken, CancelGuard)> {
         let cancel = CancellationToken::new();
+
         match self.cancellations.entry(convo_id) {
             dashmap::Entry::Occupied(_) => None,
             dashmap::Entry::Vacant(slot) => {
@@ -861,10 +1091,12 @@ impl ChatService {
     pub(crate) fn begin_cancel(&self, convo_id: Snowflake) -> (CancellationToken, CancelGuard) {
         let cancel = CancellationToken::new();
         self.cancellations.insert(convo_id, cancel.clone());
+
         let guard = CancelGuard {
             map: Arc::clone(&self.cancellations),
             key: convo_id,
         };
+
         (cancel, guard)
     }
 
@@ -880,11 +1112,15 @@ impl ChatService {
     }
 
     /// Token + widget stream from the model.
+    ///
+    /// `images` are `sha256:` URIs, shown to the model with the prompt's last
+    /// user message.
     pub(super) async fn infer(
         &self,
         owner: Snowflake,
         profile_id: Snowflake,
         prompt: Vec<super::PromptMessage>,
+        images: &[String],
         state: Arc<StdMutex<StatePool>>,
         policy: &ToolPolicy,
     ) -> Result<
@@ -904,6 +1140,10 @@ impl ChatService {
         let Some(model) = connection.profile.model else {
             return Err(ChatError::Connection("no model".into()));
         };
+        let label = ModelLabel {
+            provider: connection.profile.provider.clone(),
+            model: model.clone(),
+        };
 
         let max_tool_rounds = connection
             .profile
@@ -911,10 +1151,12 @@ impl ChatService {
             .get("max_tool_rounds")
             .and_then(|v| v.as_u64())
             .map_or(DEFAULT_TOOL_ROUNDS, |n| n as usize);
+
         let mut common: lorealm_providers::CommonParams =
             serde_json::from_value(connection.profile.common_params.clone()).map_err(|e| {
                 ChatError::Connection(format!("Failed to deserialize common params: {e}"))
             })?;
+
         crate::services::connection::apply_custom_fields(
             &connection.profile.common_params,
             &mut common,
@@ -927,8 +1169,7 @@ impl ChatService {
             prompt
         };
 
-        // Map your custom payload directly to what the provider client expects
-        let messages: Vec<lorealm_providers::Message> = prompt
+        let mut messages: Vec<lorealm_providers::Message> = prompt
             .into_iter()
             .map(|m| lorealm_providers::Message {
                 role: prompt_role_to_provider_role(m.role),
@@ -936,12 +1177,15 @@ impl ChatService {
             })
             .collect();
 
+        attach_images(&mut messages, self.image_blocks(images).await?);
+
         let mut registry = lorealm_providers::ToolRegistry::new();
 
         // Plugin callables are only reachable from tool bodies.
         let offers_tools = policy.tool_ids.as_ref().is_none_or(|ids| !ids.is_empty())
             || !policy.attachments.is_empty()
             || !policy.extra_tool_ids.is_empty();
+
         let plugins = match offers_tools {
             true => self.plugins.vocabulary_with(owner, &policy.modules).await,
             false => None,
@@ -953,14 +1197,10 @@ impl ChatService {
             .pool(Arc::clone(&state))
             .plugins(plugins);
 
-        // Realm turns hand over a sink so the events a tool emits are read
-        // back by the realm that scheduled the turn.
         if let Some(sink) = &policy.event_sink {
             host = host.events(Arc::clone(sink));
         }
 
-        // A tool body's `$[generate]` needs a handle back to this service and
-        // a conversation to assemble context from.
         if let (Some(chat), Some(conversation)) = (self.generation(), policy.conversation) {
             host = host.generation(GenerateBridge {
                 handle: tokio::runtime::Handle::current(),
@@ -975,6 +1215,7 @@ impl ChatService {
         let host = host.build();
         let module_values = host.module_exports();
         let (weaver_registry, sinks, state) = host.into_shared();
+
         let widget_sink = sinks.widgets;
         let effect_sink = sinks.effects;
 
@@ -982,12 +1223,14 @@ impl ChatService {
             None => self.tools.list_enabled(owner).await?,
             Some(ids) => {
                 let mut rows = Vec::with_capacity(ids.len());
+
                 for id in ids {
                     rows.push(match builtin_tool(*id) {
                         Some(tool) => tool,
                         None => self.tools.get_tool(*id, owner).await?,
                     });
                 }
+
                 rows
             }
         };
@@ -1032,13 +1275,15 @@ impl ChatService {
                 policy.actor.clone(),
                 policy.realm.clone(),
             )
-            .map(|tool| tool.with_modules(Arc::clone(&module_values)))
-            {
+            .map(|tool| {
+                tool.with_modules(Arc::clone(&module_values))
+                    .with_variables(policy.variables.clone())
+            }) {
                 Ok(tool) => {
-                    tracing::info!("Registering tool: {}", sig.name);
+                    tracing::trace!(tool = %sig.name, "registering tool");
                     registry.register(tool)
                 }
-                Err(e) => tracing::warn!(%owner, "skipping uncompilable user tool: {e}"),
+                Err(e) => tracing::warn!(tool = %sig.name, "skipping uncompilable user tool: {e}"),
             }
         }
 
@@ -1051,14 +1296,17 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: OpenRouterOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = OpenRouterProvider::new(http_client, api_key.as_str(), model)
                     .with_request_modifier(|b| {
                         b.header("X-OpenRouter-Title", "Lorealm")
                             .header("HTTP-Referer", "https://github.com/Lorealm/Lorealm")
                     });
+
                 run_inference(
                     provider,
                     messages,
@@ -1070,6 +1318,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1079,12 +1328,14 @@ impl ChatService {
                 let pp: OpenAiOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = OpenAiProvider::new(
                     http_client,
                     model,
                     pp.base_url.clone(),
                     api_key.map(|key| key.to_string()),
                 );
+
                 run_inference(
                     provider,
                     messages,
@@ -1096,6 +1347,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1103,15 +1355,18 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: AnthropicOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = AnthropicProvider::new(
                     http_client,
                     model,
                     pp.base_url.clone(),
                     api_key.as_str(),
                 );
+
                 run_inference(
                     provider,
                     messages,
@@ -1123,6 +1378,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1130,11 +1386,11 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: VertexOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
-                // A profile holds one long-lived secret, which rules out
-                // access tokens: they expire within the hour.
+
                 let provider = VertexProvider::new(
                     http_client,
                     model,
@@ -1142,6 +1398,7 @@ impl ChatService {
                     pp.project_id.clone(),
                     pp.location.clone(),
                 );
+
                 run_inference(
                     provider,
                     messages,
@@ -1153,6 +1410,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1160,11 +1418,14 @@ impl ChatService {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: GeminiOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider =
                     GeminiProvider::new(http_client, model, pp.base_url.clone(), api_key.as_str());
+
                 run_inference(
                     provider,
                     messages,
@@ -1176,19 +1437,21 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
-            // Hosted OpenAI-compatible services: the `openai` client at a
-            // fixed endpoint.
             other if let Some(preset) = crate::services::connection::openai_preset(other) => {
                 let Some(api_key) = api_key else {
                     return Err(ChatError::Connection("no api key".into()));
                 };
+
                 let pp: OpenAiOptions =
                     serde_json::from_value(connection.profile.provider_params.clone())
                         .map_err(|e| ChatError::Connection(format!("bad provider params: {e}")))?;
+
                 let provider = preset.provider(http_client, model, &pp, Some(api_key.to_string()));
+
                 run_inference(
                     provider,
                     messages,
@@ -1200,6 +1463,7 @@ impl ChatService {
                     effect_sink,
                     Arc::clone(&self.plugins),
                     owner,
+                    label.clone(),
                 )
                 .await
             }
@@ -1213,6 +1477,7 @@ impl ChatService {
     /// Run one completion to its end and hand back the text.
     ///
     /// Persists nothing, streams nothing to a client, and exposes no tools.
+    #[tracing::instrument(level = "info", name = "chat.complete", skip_all)]
     pub async fn complete(
         &self,
         owner: Snowflake,
@@ -1229,7 +1494,7 @@ impl ChatService {
         };
 
         let (_, stream) = self
-            .infer(owner, profile_id, prompt, state, &policy)
+            .infer(owner, profile_id, prompt, &[], state, &policy)
             .await?;
         futures_util::pin_mut!(stream);
 
@@ -1243,9 +1508,6 @@ impl ChatService {
             let Some(event) = next else { break };
             match event? {
                 InferEvent::Text(delta) => out.push_str(&delta),
-                // Reasoning is the model thinking, not the model answering;
-                // widgets, tool calls and effects cannot arise with no tools
-                // offered.
                 InferEvent::Reasoning(_)
                 | InferEvent::Widget(_)
                 | InferEvent::ToolCall(_)
@@ -1255,6 +1517,12 @@ impl ChatService {
         Ok(out)
     }
 
+    #[tracing::instrument(
+        level = "info",
+        name = "chat.complete_with_context",
+        skip_all,
+        fields(convo = %conversation_id)
+    )]
     pub async fn complete_with_context(
         &self,
         owner: Snowflake,
@@ -1305,6 +1573,64 @@ impl ChatService {
     }
 }
 
+impl ChatService {
+    /// Checks that each URI names a stored image a chat may show.
+    pub(super) async fn check_images(&self, uris: &[String]) -> Result<(), ChatError> {
+        for uri in uris {
+            let bytes = match BlobId::from_uri(uri) {
+                Some(id) => self.blob.get(&id).await?,
+                None => None,
+            };
+            if bytes.is_none_or(|b| crate::util::image_type(&b).is_none()) {
+                return Err(ChatError::BadImage(uri.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    async fn image_blocks(&self, uris: &[String]) -> Result<Vec<ContentBlock>, ChatError> {
+        use base64::Engine;
+
+        let mut blocks = Vec::with_capacity(uris.len());
+        for uri in uris {
+            let Some(id) = BlobId::from_uri(uri) else {
+                continue;
+            };
+            let Some(bytes) = self.blob.get(&id).await? else {
+                tracing::warn!(%uri, "skipping an attached image that is no longer stored");
+                continue;
+            };
+            let Some(media_type) = crate::util::image_type(&bytes) else {
+                continue;
+            };
+            blocks.push(ContentBlock::Image {
+                media_type: media_type.into(),
+                source: lorealm_providers::ImageSource::Base64(
+                    base64::engine::general_purpose::STANDARD.encode(&bytes),
+                ),
+            });
+        }
+        Ok(blocks)
+    }
+}
+
+fn attach_images(messages: &mut Vec<lorealm_providers::Message>, images: Vec<ContentBlock>) {
+    if images.is_empty() {
+        return;
+    }
+    let last_user = messages
+        .iter_mut()
+        .rev()
+        .find(|m| matches!(m.role, lorealm_providers::Role::User));
+    match last_user {
+        Some(message) => message.content.extend(images),
+        None => messages.push(lorealm_providers::Message {
+            role: lorealm_providers::Role::User,
+            content: images,
+        }),
+    }
+}
+
 /// Tool rounds per turn for profiles that don't set `max_tool_rounds`.
 const DEFAULT_TOOL_ROUNDS: usize = 8;
 
@@ -1323,6 +1649,12 @@ fn prompt_role_to_provider_role(role: PromptRole) -> lorealm_providers::Role {
     }
 }
 
+#[derive(Clone)]
+struct ModelLabel {
+    provider: String,
+    model: String,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_inference<P>(
     provider: P,
@@ -1335,6 +1667,7 @@ async fn run_inference<P>(
     effect_sink: EffectSink,
     plugins: Arc<PluginService>,
     owner: Snowflake,
+    label: ModelLabel,
 ) -> Result<Pin<Box<dyn Stream<Item = Result<InferEvent, ChatError>> + Send>>, ChatError>
 where
     P: LlmProvider + 'static,
@@ -1345,20 +1678,51 @@ where
 
     let stream = async_stream::try_stream! {
         for round in 0..max_tool_rounds {
-            let mut upstream = client
+            // Created while polled, so its parent is whatever polls this stream.
+            let span = tracing::info_span!(
+                "llm.round",
+                provider = %label.provider,
+                model = %label.model,
+                round,
+                messages = messages.len(),
+                first_token_ms = tracing::field::Empty,
+                deltas = tracing::field::Empty,
+                tool_calls = tracing::field::Empty,
+                finish = tracing::field::Empty,
+            );
+            let started = std::time::Instant::now();
+            let upstream = client
                 .request()
                 .messages(messages.clone())
                 .common_params(common.clone())
                 .tools(tool_defs.clone())
                 .configure(|p| *p = provider_params.clone())
                 .stream()
+                .instrument(tracing::debug_span!(parent: &span, "llm.connect"))
                 .await
-                .map_err(ChatError::from)?;
+                .map_err(|e| {
+                    let error = crate::telemetry::redact::urls(&e.to_string()).into_owned();
+                    tracing::warn!(parent: &span, %error, "model request failed");
+                    ChatError::from(e)
+                })?;
+            let mut upstream = upstream.instrument_stream(span.clone());
 
             let mut acc = BlockAccumulator::default();
+            let mut deltas = 0u32;
 
             while let Some(delta) = upstream.next().await {
-                let delta = delta.map_err(ChatError::from)?;
+                let delta = delta.map_err(|e| {
+                    let error = crate::telemetry::redact::urls(&e.to_string()).into_owned();
+                    tracing::warn!(parent: &span, %error, "model stream failed");
+                    ChatError::from(e)
+                })?;
+                if deltas == 0 {
+                    span.record("first_token_ms", started.elapsed().as_millis() as u64);
+                }
+                deltas += 1;
+                if let Some(reason) = &delta.finish_reason {
+                    span.record("finish", reason.as_str());
+                }
                 if !delta.reasoning.is_empty() {
                     yield InferEvent::Reasoning(delta.reasoning.clone());
                 }
@@ -1379,6 +1743,9 @@ where
                 })
                 .collect();
 
+            span.record("deltas", deltas);
+            span.record("tool_calls", uses.len());
+            drop(upstream);
             if uses.is_empty() {
                 break;
             }
@@ -1392,14 +1759,26 @@ where
             let mut results = Vec::new();
             for (id, name, input) in uses {
                 let t0 = tokio::time::Instant::now();
-                let (input, result) = match plugins.tool_call(owner, &name, input.clone()).await {
-                    Ok(input) => {
-                        let result = registry.call(&name, input.clone()).await;
-                        (input, result.map_err(|e| e.to_string()))
-                    }
-                    Err(refusal) => (input, Err(refusal.to_string())),
-                };
-                let result = plugins.tool_result(owner, &name, &input, result).await;
+                let tool_span = tracing::debug_span!(
+                    parent: &span,
+                    "tool.call",
+                    tool = %name,
+                    is_error = tracing::field::Empty,
+                );
+                let (input, result) = async {
+                    let (input, result) = match plugins.tool_call(owner, &name, input.clone()).await {
+                        Ok(input) => {
+                            let result = registry.call(&name, input.clone()).await;
+                            (input, result.map_err(|e| e.to_string()))
+                        }
+                        Err(refusal) => (input, Err(refusal.to_string())),
+                    };
+                    let result = plugins.tool_result(owner, &name, &input, result).await;
+                    (input, result)
+                }
+                .instrument(tool_span.clone())
+                .await;
+                tool_span.record("is_error", result.is_err());
                 let (block, output, is_error) = match result {
                         Ok(value) => (
                             ContentBlock::ToolResult { tool_use_id: id.clone(), content: value.to_string(), is_error: false },
@@ -1525,6 +1904,10 @@ mod tests {
             Default::default(),
             Arc::clone(&h.plugins),
             h.user,
+            ModelLabel {
+                provider: "anthropic".into(),
+                model: "test".into(),
+            },
         )
         .await
         .unwrap();
@@ -1557,5 +1940,40 @@ mod tests {
                 {"type": "tool_result", "tool_use_id": "toolu_1", "content": "3"}
             ]})
         );
+    }
+
+    fn image() -> ContentBlock {
+        ContentBlock::Image {
+            media_type: "image/png".into(),
+            source: lorealm_providers::ImageSource::Base64("AAAA".into()),
+        }
+    }
+
+    #[test]
+    fn images_ride_on_the_last_user_message() {
+        let mut messages = vec![
+            Message::text(Role::System, "sys"),
+            Message::text(Role::User, "look"),
+            Message::text(Role::Assistant, "prefill"),
+        ];
+        attach_images(&mut messages, vec![image()]);
+
+        assert_eq!(messages.len(), 3);
+        assert!(matches!(
+            messages[1].content.as_slice(),
+            [ContentBlock::Text { .. }, ContentBlock::Image { .. }]
+        ));
+    }
+
+    #[test]
+    fn images_get_their_own_user_message_when_the_prompt_has_none() {
+        let mut messages = vec![Message::text(Role::System, "sys")];
+        attach_images(&mut messages, vec![image()]);
+
+        assert!(matches!(messages[1].role, Role::User));
+        assert!(matches!(
+            messages[1].content.as_slice(),
+            [ContentBlock::Image { .. }]
+        ));
     }
 }

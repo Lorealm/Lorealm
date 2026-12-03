@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod blueprint;
 pub mod cards;
 pub mod character;

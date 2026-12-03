@@ -63,7 +63,7 @@ struct PluginSourceDef {
 impl UserVocabulary {
     pub(super) fn new(
         slot: Slot,
-        plugins: &[(String, lorealm_plugins::LoadedPlugin)],
+        plugins: &[(String, lorealm_plugins::Registrations)],
         infos: &HashMap<String, (String, String)>,
     ) -> Self {
         let mut vocabulary = Self {
@@ -74,8 +74,7 @@ impl UserVocabulary {
             sources: Vec::new(),
             modules: Vec::new(),
         };
-        for (handle, plugin) in plugins {
-            let registered = plugin.registrations();
+        for (handle, registered) in plugins {
             let command = |s: &CommandSignature| (handle.clone(), s.clone());
             let processor = |s: &ProcessorSignature| (handle.clone(), s.clone());
             vocabulary
@@ -244,9 +243,10 @@ impl Caller {
     async fn warn(&self, message: String) {
         if let Some(mounted) = self.slot.lock().await.as_ref() {
             mounted
+                .loaded
                 .logs
                 .host(
-                    mounted.user_id,
+                    mounted.loaded.user_id,
                     &self.handle,
                     lorealm_plugins::Level::Warn,
                     message,

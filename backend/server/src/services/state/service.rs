@@ -127,6 +127,7 @@ impl StateService {
     ///
     /// `chain` MUST be the full ancestry in root→leaf order. Messages without
     /// a state row are skipped.
+    #[tracing::instrument(level = "debug", name = "state.reconstruct", skip_all, fields(chain = chain.len()))]
     pub async fn reconstruct(&self, chain: &[Snowflake]) -> Result<ReconstructedState, StateError> {
         let states = self.storage.get_message_states(chain).await?;
 
@@ -153,6 +154,7 @@ impl StateService {
     }
 
     /// Write the state produced by one assistant message.
+    #[tracing::instrument(level = "debug", name = "state.persist", skip_all)]
     pub async fn persist(
         &self,
         message_id: Snowflake,

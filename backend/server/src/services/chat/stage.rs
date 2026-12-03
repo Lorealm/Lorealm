@@ -8,7 +8,7 @@ use crate::{
     services::{plugins::UserVocabulary, state::StatePool, tools::RealmVariables},
 };
 
-use super::weaver;
+use super::{identity::CastVariables, weaver};
 
 pub(super) fn handle_of(message: &ConversationMessage) -> Option<&str> {
     message.metadata.get("handle")?.as_str()
@@ -21,6 +21,7 @@ pub(super) struct Stage<'a> {
     world: &'a StatePool,
     pub view: RealmVariables,
     plugins: Option<UserVocabulary>,
+    variables: CastVariables,
 }
 
 impl<'a> Stage<'a> {
@@ -47,7 +48,14 @@ impl<'a> Stage<'a> {
             world,
             view,
             plugins: None,
+            variables: CastVariables::default(),
         }
+    }
+
+    /// What directors and run conditions read as `char:` and `user:`.
+    pub fn with_variables(mut self, variables: CastVariables) -> Self {
+        self.variables = variables;
+        self
     }
 
     /// Lets directors and run conditions call the owner's plugins.
@@ -79,18 +87,23 @@ impl<'a> Stage<'a> {
                 pool.shuffle(&mut rand::rng());
                 pool
             }
-            Director::Script { source } => {
-                weaver::run_director(source, self.world, &self.view, self.plugins.as_ref())?
-                    .into_iter()
-                    .map(|handle| {
-                        self.agents.iter().find(|a| a.handle == handle).ok_or(
-                            RealmError::DirectorFailed(format!(
-                                "no cast member holds the handle '{handle}'"
-                            )),
-                        )
-                    })
-                    .collect::<Result<_, _>>()?
-            }
+            Director::Script { source } => weaver::run_director(
+                source,
+                self.world,
+                &self.view,
+                self.plugins.as_ref(),
+                &self.variables.of(None),
+            )?
+            .into_iter()
+            .map(|handle| {
+                self.agents
+                    .iter()
+                    .find(|a| a.handle == handle)
+                    .ok_or(RealmError::DirectorFailed(format!(
+                        "no cast member holds the handle '{handle}'"
+                    )))
+            })
+            .collect::<Result<_, _>>()?,
         })
     }
 
@@ -100,7 +113,13 @@ impl<'a> Stage<'a> {
             .candidates()?
             .into_iter()
             .filter(|a| {
-                weaver::run_condition_passes(a, self.world, &self.view, self.plugins.as_ref())
+                weaver::run_condition_passes(
+                    a,
+                    self.world,
+                    &self.view,
+                    self.plugins.as_ref(),
+                    &self.variables.of(Some(a)),
+                )
             })
             .collect())
     }

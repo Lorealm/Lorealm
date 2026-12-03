@@ -69,8 +69,9 @@ impl ConversationStorage for PostgresStorage {
     ) -> Result<Snowflake, StorageError> {
         sqlx::query(
             "INSERT INTO conversations
-                 (id, user_id, character_id, char_version_id, realm_id, active_leaf_id, title)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                 (id, user_id, character_id, char_version_id, realm_id, active_leaf_id, title,
+                  author_note, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(conversation.id)
         .bind(conversation.user_id)
@@ -79,6 +80,8 @@ impl ConversationStorage for PostgresStorage {
         .bind(conversation.realm_id)
         .bind(conversation.active_leaf_id)
         .bind(conversation.title.as_deref())
+        .bind(&conversation.author_note)
+        .bind(conversation.created_at)
         .execute(&self.pool)
         .await?;
 
@@ -111,6 +114,16 @@ impl ConversationStorage for PostgresStorage {
         Ok(())
     }
 
+    async fn set_title(&self, id: Snowflake, title: Option<&str>) -> Result<(), StorageError> {
+        sqlx::query("UPDATE conversations SET title = $2, updated_at = now() WHERE id = $1")
+            .bind(id)
+            .bind(title)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
     async fn set_author_note(&self, id: Snowflake, note: &str) -> Result<(), StorageError> {
         sqlx::query("UPDATE conversations SET author_note = $2, updated_at = now() WHERE id = $1")
             .bind(id)
@@ -136,8 +149,9 @@ impl ConversationStorage for PostgresStorage {
         sqlx::query(
             r#"
             INSERT INTO conversation_messages
-                (id, conversation_id, parent, role, content, "order", metadata)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (id, conversation_id, parent, role, content, "order", metadata,
+                 created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
         )
         .bind(message.id)
@@ -147,6 +161,8 @@ impl ConversationStorage for PostgresStorage {
         .bind(&message.content)
         .bind(message.order)
         .bind(&message.metadata)
+        .bind(message.created_at)
+        .bind(message.updated_at)
         .execute(&mut *tx)
         .await?;
 
@@ -190,8 +206,9 @@ impl ConversationStorage for PostgresStorage {
         sqlx::query(
             r#"
             INSERT INTO conversation_messages
-                (id, conversation_id, parent, role, content, "order", metadata)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (id, conversation_id, parent, role, content, "order", metadata,
+                 created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
         )
         .bind(message.id)
@@ -201,6 +218,8 @@ impl ConversationStorage for PostgresStorage {
         .bind(&message.content)
         .bind(message.order)
         .bind(&message.metadata)
+        .bind(message.created_at)
+        .bind(message.updated_at)
         .execute(&mut *tx)
         .await?;
 
@@ -328,6 +347,24 @@ impl ConversationStorage for PostgresStorage {
         .await?;
 
         Ok(path)
+    }
+
+    async fn conversation_revision(&self, id: Snowflake) -> Result<Option<i64>, StorageError> {
+        Ok(
+            sqlx::query_scalar("SELECT revision FROM conversations WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    async fn bump_conversation_revision(&self, id: Snowflake) -> Result<Option<i64>, StorageError> {
+        Ok(sqlx::query_scalar(
+            "UPDATE conversations SET revision = revision + 1 WHERE id = $1 RETURNING revision",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     async fn get_message_context(

@@ -74,6 +74,28 @@ impl PluginStorage for MemoryStorage {
         Ok(())
     }
 
+    async fn list_plugin_order(&self, user_id: Snowflake) -> Result<Vec<String>, StorageError> {
+        Ok(self
+            .plugin_order
+            .read()
+            .await
+            .get(&user_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn set_plugin_order(
+        &self,
+        user_id: Snowflake,
+        handles: &[String],
+    ) -> Result<(), StorageError> {
+        self.plugin_order
+            .write()
+            .await
+            .insert(user_id, handles.to_vec());
+        Ok(())
+    }
+
     async fn disable_user_plugin(
         &self,
         user_id: Snowflake,

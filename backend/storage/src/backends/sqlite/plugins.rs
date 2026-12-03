@@ -86,6 +86,43 @@ impl PluginStorage for SqliteStorage {
         Ok(())
     }
 
+    async fn list_plugin_order(&self, user_id: Snowflake) -> Result<Vec<String>, StorageError> {
+        let handles = sqlx::query_scalar::<_, String>(
+            "SELECT handle FROM user_plugin_order WHERE user_id = $1 ORDER BY position",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(handles)
+    }
+
+    async fn set_plugin_order(
+        &self,
+        user_id: Snowflake,
+        handles: &[String],
+    ) -> Result<(), StorageError> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query("DELETE FROM user_plugin_order WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+
+        for (position, handle) in handles.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO user_plugin_order (user_id, handle, position) VALUES ($1, $2, $3)",
+            )
+            .bind(user_id)
+            .bind(handle)
+            .bind(position as i32)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn disable_user_plugin(
         &self,
         user_id: Snowflake,

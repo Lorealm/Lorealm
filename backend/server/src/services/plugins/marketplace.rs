@@ -54,6 +54,8 @@ pub struct ListedVersion {
     #[serde(default)]
     pub hosts: Vec<String>,
     #[serde(default)]
+    pub import_hosts: Vec<String>,
+    #[serde(default)]
     pub slots: serde_json::Value,
     #[serde(default)]
     pub requires: serde_json::Value,
@@ -138,7 +140,7 @@ impl Indexes {
                     }
                 }
                 Err(reason) => {
-                    tracing::warn!(index = %url, %reason, "couldn't read a plugin index");
+                    tracing::warn!(index = %crate::telemetry::redact::url(url), %reason, "couldn't read a plugin index");
                     unavailable.push(url.clone());
                 }
             }

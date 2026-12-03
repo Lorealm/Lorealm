@@ -6,6 +6,8 @@ import { moduleStore } from '#lib/stores/modules.svelte.js';
 import { personaStore } from '#lib/stores/persona.svelte.js';
 import { realmStore } from '#lib/stores/realm.svelte.js';
 import { configStore } from '#lib/stores/serverConfig.svelte.js';
+import { pluginsStore } from '#lib/stores/plugins.svelte.js';
+import { t } from '#lib/stores/i18n.svelte.js';
 import { templateStore } from '#lib/stores/template.svelte.js';
 import { tokenizerStore } from '#lib/stores/tokenizer.svelte.js';
 import { toolStore } from '#lib/stores/tools.svelte.js';
@@ -97,6 +99,16 @@ const SPECS: Record<string, RouteSpec> = {
 	},
 
 	characters: { needs: ['characterList'] },
+
+	/** Fails for a tab whose plugin is gone, so a restored one falls back. */
+	plugin: {
+		focus: async (key) => {
+			await pluginsStore.load();
+			if (!pluginsStore.slots('tab').some((s) => s.key === key)) {
+				throw new Error(t.components.plugin.panelFailed);
+			}
+		}
+	},
 
 	realms: {
 		needs: ['realmList', ...CATALOG],

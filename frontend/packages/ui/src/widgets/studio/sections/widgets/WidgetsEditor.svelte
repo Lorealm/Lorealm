@@ -16,6 +16,7 @@
 	import HtmlEditor from '#lib/components/HtmlEditor.svelte';
 	import ListSidebar from '#lib/components/ListSidebar.svelte';
 	import TagField from '../characters/TagField.svelte';
+	import { variable, type VariableSource } from '#lib/weaver/editor/weaver-variables.js';
 	import Badge from '#lib/widgets/realms/Badge.svelte';
 	import { LayoutDashboard, Paperclip } from '@lucide/svelte';
 
@@ -98,6 +99,16 @@ ${'</'}script>
 	let syncedId = $state<string | null>(null);
 
 	const isAttachment = $derived(draftPlacement === 'attachment');
+
+	const attachedWith: VariableSource = {
+		variables: () =>
+			isAttachment
+				? draftProps
+						.map((p) => p.trim())
+						.filter(Boolean)
+						.map((p) => variable('props', p, t.weaver.kinds.property, t.weaver.widgetProp))
+				: []
+	};
 
 	const TABS = ['source', 'model', 'settings'] as const;
 	let tab = $state<(typeof TABS)[number]>('source');
@@ -451,6 +462,8 @@ ${'</'}script>
 									<ContextField
 										label={t.studio.widgets.textRendering}
 										value={draftRender}
+										variables={attachedWith}
+										profile="widget_render"
 										hint={isAttachment
 											? t.studio.widgets.renderHintAttachment
 											: t.studio.widgets.renderHintWidget}

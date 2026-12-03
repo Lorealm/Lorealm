@@ -5,7 +5,9 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use lorealm_storage::models::{Lorebook, LorebookEntry, LorebookMetadata, Snowflake};
+use lorealm_storage::models::{
+    Lorebook, LorebookEntry, LorebookMetadata, LorebookVersionInfo, Snowflake, VersionedSaveMode,
+};
 
 use crate::{
     core::AppState,
@@ -64,7 +66,7 @@ pub async fn import_sillytavern(
     })?;
     services
         .storage()
-        .save_lorebook(&lorebook)
+        .save_lorebook(&lorebook, VersionedSaveMode::NewVersion)
         .await
         .map_err(ContextError::from)?;
     Ok(Json(imported))
@@ -79,6 +81,34 @@ pub async fn get_lorebook(
         .services()
         .lorebooks()
         .get_lorebook(lorebook_id, session.user_id)
+        .await?;
+
+    Ok(Json(lorebook))
+}
+
+pub async fn list_lorebook_versions(
+    State(state): State<Arc<AppState>>,
+    session: AuthenticatedSession,
+    Path(lorebook_id): Path<Snowflake>,
+) -> Result<Json<Vec<LorebookVersionInfo>>, AppError> {
+    let versions = state
+        .services()
+        .lorebooks()
+        .list_versions(lorebook_id, session.user_id)
+        .await?;
+
+    Ok(Json(versions))
+}
+
+pub async fn get_lorebook_version(
+    State(state): State<Arc<AppState>>,
+    session: AuthenticatedSession,
+    Path((lorebook_id, version_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<Json<Lorebook>, AppError> {
+    let lorebook = state
+        .services()
+        .lorebooks()
+        .load_version(lorebook_id, version_id, session.user_id)
         .await?;
 
     Ok(Json(lorebook))

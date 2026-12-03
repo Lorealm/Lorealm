@@ -1,13 +1,14 @@
 <script lang="ts">
 	import type { Component } from 'svelte';
 	import { router } from '#lib/navigation/router.svelte.js';
-	import type { ViewName } from '#lib/navigation/routes.js';
+	import { routeId, type ViewName } from '#lib/navigation/routes.js';
 
 	let {
 		label,
 		Icon,
 		collapsed,
 		view,
+		id,
 		onselect
 	}: {
 		label: string;
@@ -15,10 +16,14 @@
 		collapsed: boolean;
 		/** The view this button lights up for. */
 		view: ViewName;
+		/** Narrows `view` to the route with this id. */
+		id?: string;
 		onselect: () => void;
 	} = $props();
 
-	let active = $derived(router.current.view === view);
+	let active = $derived(
+		router.current.view === view && (id === undefined || routeId(router.current) === id)
+	);
 </script>
 
 <button class="container" class:active onclick={onselect}>

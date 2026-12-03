@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use super::PluginService;
 use crate::errors::PluginError;
+use crate::telemetry::redact;
 
 /// How long one build command may run.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -61,21 +62,21 @@ impl PluginService {
                 let manifest = Manifest::from_dir(&path)
                     .map_err(|e| PluginError::InvalidSource(e.to_string()))?;
                 if manifest.build.backend.is_empty() && manifest.build.frontend.is_empty() {
-                    tracing::info!(%location, "installing a pre-built folder");
+                    tracing::info!(%user_id, folder = %redact::path(&path), "installing a pre-built folder");
                     self.install_prebuilt(user_id, path).await
                 } else {
                     building()?;
-                    tracing::info!(%location, "installing a folder from source");
+                    tracing::info!(%user_id, folder = %redact::path(&path), "installing a folder from source");
                     self.install_from_source(user_id, path).await
                 }
             }
             Location::Zip(url) => {
-                tracing::info!(%location, "installing a zip from a link");
+                tracing::info!(%user_id, url = %redact::url(&url), "installing a zip from a link");
                 let bytes = download(&download_client(), &url).await?;
                 self.install_zip(user_id, bytes, may_build).await
             }
             Location::GitHub { repo, tag } => {
-                tracing::info!(%location, "installing a GitHub release");
+                tracing::info!(%user_id, %repo, "installing a GitHub release");
                 if let Some(report) = self
                     .install_release(user_id, &repo, tag.as_deref(), may_build)
                     .await?
@@ -88,13 +89,13 @@ impl PluginService {
                     )));
                 }
                 building()?;
-                tracing::info!(%location, "no release; installing the repository from source");
+                tracing::info!(%user_id, %repo, "no release; installing the repository from source");
                 let url = format!("https://github.com/{repo}");
                 self.install_git(user_id, &url, None).await
             }
             Location::Git { url, rev } => {
                 building()?;
-                tracing::info!(%location, "installing a git repository from source");
+                tracing::info!(%user_id, url = %redact::url(&url), "installing a git repository from source");
                 self.install_git(user_id, &url, rev.as_deref()).await
             }
         }
@@ -125,7 +126,7 @@ impl PluginService {
         };
         let source = source.canonicalize().map_err(|e| invalid(e.to_string()))?;
         let manifest = self.check(&source, false)?;
-        tracing::info!(%location, "installing a folder for development");
+        tracing::info!(%user_id, folder = %redact::path(&source), "installing a folder for development");
         self.build_and_place(user_id, source.clone(), manifest, Some(source))
             .await
     }
@@ -257,7 +258,7 @@ impl PluginService {
     ) -> Result<InstallReport, PluginError> {
         let temp = self.temp_dir()?;
         let into = temp.path().to_owned();
-        let root = tokio::task::spawn_blocking(move || unzip(&zip, &into))
+        let root = crate::telemetry::spawn_blocking(move || unzip(&zip, &into))
             .await
             .expect("unzipping should not panic")
             .map_err(PluginError::InvalidSource)?;
@@ -454,7 +455,7 @@ impl PluginService {
         std::fs::create_dir_all(&staging).map_err(|e| invalid(e.to_string()))?;
         let host = Arc::clone(&self.host);
         let staged = staging.clone();
-        let package = tokio::task::spawn_blocking(move || {
+        let package = crate::telemetry::spawn_blocking(move || {
             lorealm_plugins::stage(&source, &staged).map_err(|e| e.to_string())?;
             host.compile(&staged).map_err(|e| e.to_string())
         })
@@ -512,6 +513,7 @@ impl PluginService {
             std::fs::write(marker, "").map_err(|e| PluginError::InvalidSource(e.to_string()))?;
         }
         self.collect(handle).await;
+        tracing::info!(plugin = handle, "plugin uninstalled");
         Ok(())
     }
 

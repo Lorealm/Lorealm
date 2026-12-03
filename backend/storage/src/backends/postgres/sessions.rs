@@ -29,7 +29,9 @@ impl SessionStorage for PostgresStorage {
 
     async fn get_session_by_token(&self, token: &str) -> Result<Option<Session>, StorageError> {
         let session = sqlx::query_as::<_, Session>(
-            "SELECT * FROM sessions WHERE token = $1 AND expires_at > now()",
+            "SELECT * FROM sessions
+             WHERE (token = $1 OR (previous_token = $1 AND grace_expires_at > now()))
+               AND expires_at > now()",
         )
         .bind(token)
         .fetch_optional(&self.pool)
@@ -93,6 +95,7 @@ impl SessionStorage for PostgresStorage {
                 last_rotated_at = now(),
                 expires_at = COALESCE($4, expires_at)
             WHERE id = $5
+                AND token = $2
                 AND revoked_at IS NULL
             "#,
         )

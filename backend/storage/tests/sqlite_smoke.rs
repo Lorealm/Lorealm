@@ -6,8 +6,8 @@ use chrono::{Duration, Utc};
 use lorealm_storage::backends::{MemoryStorage, SqliteStorage};
 use lorealm_storage::models::*;
 use lorealm_storage::{
-    ConversationStorage, ModuleStorage, PermissionStorage, PersonaStorage, PluginStorage,
-    SessionStorage, StorageCore, UserStorage, UserToolStorage, WeaverStateStorage,
+    ConversationStorage, LorebookStorage, ModuleStorage, PermissionStorage, PersonaStorage,
+    PluginStorage, SessionStorage, StorageCore, UserStorage, UserToolStorage, WeaverStateStorage,
 };
 
 async fn db() -> SqliteStorage {
@@ -1102,4 +1102,71 @@ async fn modules_round_trip_and_names_are_unique_per_owner() {
     assert_eq!(s.list_modules(owner).await.unwrap().len(), 1);
     assert!(s.delete_module(module.id).await.unwrap());
     assert!(s.list_modules(owner).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn migration_versions_existing_lorebooks() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let dir = std::env::temp_dir().join(format!("lorealm-sqlite-0009-{}", uuid_like()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.db");
+    let pool = SqlitePoolOptions::new()
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+
+    let mut before = sqlx::migrate!("src/migrations/sqlite");
+    before.migrations = before
+        .migrations
+        .iter()
+        .filter(|m| m.version < 9)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    before.run(&pool).await.unwrap();
+
+    // Ids above 2^53, which a numeric round trip through JSON would corrupt.
+    let big = 7_318_349_284_733_321_217_i64;
+    for sql in [
+        "INSERT INTO users (id, username, password_hash) VALUES (1, 'u', 'h')".to_string(),
+        format!(
+            "INSERT INTO lorebooks (id, owner_id, current_version_id, name, config_yaml)
+             VALUES ({big}, 1, {big}, 'atlas', 'version: 2'), (20, 1, 20, 'empty', '')"
+        ),
+        format!(
+            "INSERT INTO lorebook_entries (id, lorebook_id, entry_id, source)
+             VALUES (31, {big}, 'b', 'second'), (30, {big}, 'a', 'first')"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+
+    let mut s = SqliteStorage::new(&path, 5, false).await.unwrap();
+    s.initialize().await.unwrap();
+
+    for id in [Snowflake(big), Snowflake(20)] {
+        let head = s.get_lorebook(id).await.unwrap().unwrap();
+        let versions = s.list_lorebook_versions(id).await.unwrap();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(
+            (versions[0].id, versions[0].version_num),
+            (head.current_version_id, 1)
+        );
+        let snapshot = s
+            .get_lorebook_at_version(id, head.current_version_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap(),
+            serde_json::to_value(&head).unwrap()
+        );
+    }
 }

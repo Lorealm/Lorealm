@@ -34,7 +34,9 @@
 		"stopPlugin": "停止 {name}",
 		"stopGenerating": "停止生成",
 		"commands": "命令",
-		"removeAction": "Remove {label}"
+		"removeAction": "Remove {label}",
+		"removeImage": "Remove image",
+		"uploadingImage": "Uploading image…"
 	},
 	"message": {
 		"you": "你",
@@ -43,10 +45,13 @@
 		"ranCommand": "已运行 /{name}",
 		"inspectContext": "查看上下文",
 		"continue": "继续此回复",
+		"showWidgets": "Show widgets here",
 		"thoughts": "思考",
 		"thinking": "正在思考…",
 		"swipe": "滑动切换",
-		"confirmDelete": "Delete this message and its replies?"
+		"confirmDelete": "Delete this message and its replies?",
+		"image": "Attached image",
+		"closeImage": "Close"
 	},
 	"setup": {
 		"title": "欢迎使用 Lorealm",
@@ -137,6 +142,9 @@
 		},
 		"rawHint": "以原始文本显示上下文",
 		"raw": "原始",
+		"squashHint": "Show adjacent messages from the same role merged into one",
+		"squash": "Squash",
+		"stateRawHint": "Show persistent state as raw key/value pairs instead of a tree",
 		"noTraceLong": "此消息没有上下文追踪记录。只有通过 weaver 管线生成的回合才会记录。",
 		"noContextBlocks": "管线没有为此回合生成任何上下文块。",
 		"msgs": "{count, number} 条消息",
@@ -184,6 +192,21 @@
 		"messages": "{count, plural, other {# 条消息}}",
 		"delete": "删除对话",
 		"loading": "正在加载…",
-		"empty": "还没有与此角色的对话。"
+		"empty": "还没有与此角色的对话。",
+		"rename": "Rename conversation",
+		"titleLabel": "Conversation title",
+		"renameFailed": "Could not rename conversation",
+		"export": "Export conversation",
+		"exportLorealm": "Lorealm file (keeps every branch)",
+		"exportSillyTavern": "SillyTavern chat",
+		"exportFailed": "Could not export conversation",
+		"exportTitle": "Export {name} for SillyTavern",
+		"fileLabel": "Lorealm conversation",
+		"sillyTavernLabel": "SillyTavern chat",
+		"chatFileLabel": "SillyTavern chat or Lorealm conversation",
+		"fileFallback": "conversation",
+		"import": "Import a chat from SillyTavern or Lorealm",
+		"importFailed": "Could not import conversation",
+		"importedWithNotes": "Conversation imported, with some things left out"
 	}
 }

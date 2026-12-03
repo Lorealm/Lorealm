@@ -1,4 +1,4 @@
-package lorealm:plugin@0.1.0;
+package lorealm:plugin@0.3.0;
 
 interface types {
     enum role {
@@ -163,6 +163,17 @@ interface types {
         settings: json,
     }
 
+    /// A call from another plugin to one of this plugin's functions.
+    record function-call {
+        /// The calling plugin's handle.
+        caller: string,
+        /// A name in the manifest's `[provides] functions`.
+        name: string,
+        args: json,
+        /// The conversation the caller is acting on, if any.
+        conversation: option<s64>,
+    }
+
     /// An event another plugin emitted, delivered to its subscribers.
     record custom-event {
         /// `handle.name`, under the emitting plugin's handle.
@@ -285,7 +296,10 @@ interface types {
         processor(processor-call),
         source(source-call),
         frontend(frontend-call),
+        /// The URL the user is importing from.
+        %import(string),
         custom(custom-event),
+        function(function-call),
         /// Observes a finished reply. Generation doesn't wait for it.
         after-generate(generated),
         /// The reply's content, to be saved as returned.
@@ -322,7 +336,10 @@ interface types {
         processor(json),
         source(list<block>),
         frontend(json),
+        %import(list<u8>),
         custom,
+        /// What the caller receives.
+        function(json),
         after-generate,
         message-finalize(string),
         user-message(verdict),
@@ -371,6 +388,9 @@ interface host {
     /// Stops receiving the events emitted under `topic`.
     unsubscribe: func(topic: string) -> result<_, string>;
 
+    /// Calls a function provided by another plugin, named `handle.name`.
+    call-function: func(function: string, args: json) -> result<json, string>;
+
     /// Sends `payload` to the plugin's own frontend.
     send-frontend: func(name: string, payload: json) -> result<_, string>;
 
@@ -390,9 +410,9 @@ interface host {
 
     /// Asks the model through one of the user's connection profiles, or the
     /// active one when `profile` is `none`.
-    /// 
+    ///
     /// Potentially costs the user money, so use sparingly.
-    /// 
+    ///
     /// Requires `model:generate`
     generate: func(messages: list<message>, profile: option<s64>) -> result<string, string>;
 
@@ -404,6 +424,9 @@ interface host {
 
     /// Removes `key`. Requires `data:persist`.
     delete-data: func(key: string) -> result<_, string>;
+
+    /// Stores a PNG, JPEG, WebP or GIF image and returns its `sha256:` URI. Requires `media:write`.
+    store-image: func(bytes: list<u8>) -> result<string, string>;
 }
 
 world plugin {
@@ -414,7 +437,7 @@ world plugin {
     export init: func() -> result<_, string>;
 
     /// Called for every hook the plugin registered, every event it subscribed
-    /// to, and whenever something it registered (a command, processor or
-    /// source node) is used.
+    /// to, whenever something it registered (a command, processor or source
+    /// node) is used, and whenever another plugin calls one of its functions.
     export handle: func(event: event) -> result<response, string>;
 }

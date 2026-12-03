@@ -27,7 +27,11 @@ impl SecretStorage for CachedStorage {
     }
 
     async fn delete_secret(&self, id: Snowflake) -> Result<bool, StorageError> {
-        self.backend.delete_secret(id).await
+        let deleted = self.backend.delete_secret(id).await?;
+        if deleted {
+            self.cache_clear("connection_profile").await;
+        }
+        Ok(deleted)
     }
 }
 

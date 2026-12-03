@@ -4,12 +4,14 @@ use axum::{Router, routing::get};
 
 use crate::{core::AppState, middleware::SessionMiddlewareState};
 
+mod backups;
 mod blobs;
 mod blueprints;
 mod characters;
 mod chat;
 mod config;
 mod connection;
+mod import_url;
 mod lorebooks;
 mod modules;
 mod persona;
@@ -32,6 +34,10 @@ pub async fn api_routes(app_state: Arc<AppState>, session_state: SessionMiddlewa
     Router::new()
         .route("/health", get(health))
         .nest(
+            "/backups",
+            backups::router(Arc::clone(&app_state), session_state.clone()),
+        )
+        .nest(
             "/blobs",
             blobs::router(Arc::clone(&app_state), session_state.clone()),
         )
@@ -50,6 +56,10 @@ pub async fn api_routes(app_state: Arc<AppState>, session_state: SessionMiddlewa
         .nest(
             "/lorebooks",
             lorebooks::router(Arc::clone(&app_state), session_state.clone()),
+        )
+        .nest(
+            "/imports",
+            import_url::router(Arc::clone(&app_state), session_state.clone()),
         )
         .nest(
             "/chat",

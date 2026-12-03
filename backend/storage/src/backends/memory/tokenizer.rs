@@ -69,6 +69,9 @@ impl TokenizerStorage for MemoryStorage {
                 .write()
                 .await
                 .retain(|s| s.tok_id != id);
+            for settings in self.user_state.write().await.values_mut() {
+                settings.active_tokenizer_id.take_if(|active| *active == id);
+            }
         }
         Ok(removed)
     }
@@ -147,18 +150,12 @@ impl TokenizerStorage for MemoryStorage {
         &self,
         user_id: Snowflake,
     ) -> Result<Option<Snowflake>, StorageError> {
-        let profile = self
+        Ok(self
             .user_state
             .read()
             .await
             .get(&user_id)
-            .ok_or(StorageError::NotFound(format!(
-                "no state for user: {user_id}"
-            )))?
-            .active_tokenizer_id
-            .to_owned();
-
-        Ok(profile)
+            .and_then(|s| s.active_tokenizer_id))
     }
     async fn set_active_tokenizer(
         &self,

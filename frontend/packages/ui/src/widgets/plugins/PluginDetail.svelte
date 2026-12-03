@@ -13,6 +13,7 @@
 		tags: string[];
 		permissions: string[];
 		hosts: string[];
+		import_hosts: string[];
 	}
 
 	let {
@@ -90,7 +91,7 @@
 		{#if error}<p class="error">{error}</p>{/if}
 
 		<h3>{t.plugins.permissionsTitle}</h3>
-		{#if plugin.permissions.length || plugin.hosts.length}
+		{#if plugin.permissions.length || plugin.hosts.length || plugin.import_hosts.length}
 			<table>
 				<tbody>
 					{#each plugin.permissions as permission (permission)}
@@ -102,6 +103,12 @@
 					{#each plugin.hosts as host (host)}
 						<tr>
 							<td>{t.plugins.sendRequestsTo}</td>
+							<td class="muted"><code>{host}</code></td>
+						</tr>
+					{/each}
+					{#each plugin.import_hosts as host (host)}
+						<tr>
+							<td>{t.plugins.importsFrom}</td>
 							<td class="muted"><code>{host}</code></td>
 						</tr>
 					{/each}

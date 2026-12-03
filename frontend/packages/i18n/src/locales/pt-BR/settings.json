@@ -137,7 +137,8 @@
 		"noMatch": "Nada corresponde a “{query}”.",
 		"allAdded": "Todos os widgets já estão nesta pilha.",
 		"profileName": "Perfil {n, number}",
-		"defaultProfile": "Visão geral"
+		"defaultProfile": "Visão geral",
+		"debugProfile": "Debug"
 	},
 	"interface": {
 		"language": "Language",
@@ -484,6 +485,13 @@
 		"cache": "Cache",
 		"enableRedis": "Ativar cache Redis",
 		"redisUrl": "URL do Redis",
-		"keyPrefix": "Prefixo da chave"
+		"keyPrefix": "Prefixo da chave",
+		"backups": "Backups",
+		"backupNow": "Back up now",
+		"backingUp": "Backing up…",
+		"backupHint": "Saves a copy of the server to the backups folder in the data directory. Backups are automatically made before every update. Postgres databases are not included.",
+		"backupDone": "Saved as {name}.",
+		"maxBackups": "Update backups to keep",
+		"maxBackupsHint": "The oldest is deleted when a new one is made. Manual backups are always kept. 0 keeps all."
 	}
 }

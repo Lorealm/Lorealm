@@ -253,7 +253,7 @@ widget: Ref<Widget>
         ),
         (
             "tool".to_string(),
-            h.tool(h.user, "A Tool").await.to_string().into(),
+            h.tool(h.user, "a_tool").await.to_string().into(),
         ),
         (
             "persona".to_string(),
@@ -287,7 +287,7 @@ widget: Ref<Widget>
         vec![
             "A Lorebook",
             "A Template",
-            "A Tool",
+            "a_tool",
             "A Persona",
             "A Profile",
             "A Widget",

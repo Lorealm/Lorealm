@@ -4,7 +4,8 @@ use std::{
 };
 
 use lorealm_storage::models::{
-    AGENTS_SCOPE, AgentGrant, AgentKind, Param, RealmAgent, Scenario, ScopePattern, StateDelta,
+    AGENTS_SCOPE, AgentGrant, AgentKind, NamePattern, Param, RealmAgent, RealmCast, Scenario,
+    ScopePattern, StateDelta,
 };
 use serde_json::json;
 
@@ -14,6 +15,7 @@ use crate::{
         plugins::UserVocabulary,
         state::StatePool,
         tools::{Actor, EmittedEvent, RealmVariables},
+        variables::{Homes, Variables},
         weaver::{
             WeaverError, WeaverHost, WeaverProfile, bind_json_args, compile_expr, compile_template,
         },
@@ -38,6 +40,18 @@ impl TurnInfo<'_> {
     }
 }
 
+fn live_name(agent: &RealmAgent, world: &StatePool) -> String {
+    match world
+        .get(AGENTS_SCOPE)
+        .and_then(|ns| ns.get(&agent.handle))
+        .and_then(|own| own.get("name"))
+    {
+        None | Some(serde_json::Value::Null) => agent.name.clone(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
 /// Dynamically builds an agent based on what they're carrying right now.
 fn member_view(agent: &RealmAgent, turn_order: usize, world: &StatePool) -> serde_json::Value {
     let mut fields = world
@@ -47,7 +61,7 @@ fn member_view(agent: &RealmAgent, turn_order: usize, world: &StatePool) -> serd
         .cloned()
         .unwrap_or_default();
     fields.insert("handle".to_string(), json!(agent.handle));
-    fields.insert("name".to_string(), json!(agent.name));
+    fields.insert("name".to_string(), json!(live_name(agent, world)));
     fields.insert("kind".to_string(), json!(agent.kind.as_str()));
     fields.insert("turn_order".to_string(), json!(turn_order));
     fields.into()
@@ -65,7 +79,7 @@ pub(super) fn build_realm_state(
         json!({
             "count": of.len(),
             "handles": of.iter().map(|(_, a)| &a.handle).collect::<Vec<_>>(),
-            "names": of.iter().map(|(_, a)| &a.name).collect::<Vec<_>>(),
+            "names": of.iter().map(|(_, a)| live_name(a, world)).collect::<Vec<_>>(),
             "members": of
                 .iter()
                 .map(|(i, a)| member_view(a, *i, world))
@@ -103,7 +117,7 @@ pub(super) fn build_realm_state(
             "last".to_string(),
             json!({
                 "handle": agent.handle,
-                "name": agent.name,
+                "name": live_name(agent, world),
                 "kind": agent.kind.as_str(),
                 "said": said,
             }),
@@ -135,10 +149,42 @@ pub(super) fn read_scopes(grants: &[AgentGrant]) -> Vec<ScopePattern> {
         .collect()
 }
 
-pub(super) fn read_scopes_of(agent: &RealmAgent) -> Vec<ScopePattern> {
+pub(super) fn read_scopes_of(agent: &RealmAgent, player: Option<&str>) -> Vec<ScopePattern> {
     let mut scopes = read_scopes(&agent.grants);
     scopes.push(agent.own_scope());
+
+    if let Some(player) = player.filter(|p| !p.is_empty() && *p != agent.handle) {
+        scopes.push(ScopePattern {
+            scope: AGENTS_SCOPE.to_string(),
+            name: NamePattern::Under(format!("{player}.")),
+        });
+    }
+
     scopes
+}
+
+pub(super) fn first_player(cast: &RealmCast) -> Option<&str> {
+    cast.agents
+        .iter()
+        .find(|a| a.kind == AgentKind::Player)
+        .map(|a| a.handle.as_str())
+}
+
+pub(super) fn homes_of(cast: &RealmCast, agent: &RealmAgent) -> Homes {
+    Homes::new(
+        Some((&agent.handle, agent.kind == AgentKind::Player)),
+        first_player(cast),
+    )
+}
+
+pub(super) fn live_cast(cast: &RealmCast, world: &StatePool) -> RealmCast {
+    let mut cast = cast.clone();
+
+    for agent in &mut cast.agents {
+        agent.name = live_name(agent, world);
+    }
+
+    cast
 }
 
 pub(super) fn actor_of(agent: &RealmAgent) -> Actor {
@@ -158,6 +204,7 @@ pub(super) fn inject_self_alias(agent: &RealmAgent, slice: &mut StatePool) {
         .and_then(|own| own.as_object())
         .map(|fields| fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
+
     if !own.is_empty() {
         slice.insert("self".into(), own);
     }
@@ -201,6 +248,7 @@ pub(super) fn slice(world: &StatePool, read: &[ScopePattern]) -> StatePool {
 
 /// Compile and run weaver `source` against the WHOLE pool on behalf of
 /// `agent`
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_scoped(
     source: &str,
     params: &[Param],
@@ -209,12 +257,14 @@ pub(super) async fn run_scoped(
     world: &StatePool,
     view: &RealmVariables,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> Result<(String, StateDelta, Vec<EmittedEvent>), RealmError> {
     let host = WeaverHost::builder()
         .profile(WeaverProfile::RealmScript)
         .args(bind_json_args(params, &args).map_err(action_failed)?)
         .actor(Some(actor_of(agent)))
         .realm(view.clone())
+        .variables(variables.clone())
         .events(Default::default())
         .pool(Arc::new(StdMutex::new(world.clone())))
         .plugins(plugins.cloned())
@@ -238,6 +288,7 @@ pub(super) fn run_condition_passes(
     world: &StatePool,
     view: &RealmVariables,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> bool {
     let Some(src) = agent
         .run_condition
@@ -246,15 +297,17 @@ pub(super) fn run_condition_passes(
     else {
         return true;
     };
+
     let Ok(expr) = compile_expr(src) else {
         return false;
     };
 
-    let read = slice(world, &read_scopes_of(agent));
+    let read = slice(world, &read_scopes_of(agent, view.first_player()));
     let host = WeaverHost::builder()
         .profile(WeaverProfile::RealmCondition)
         .actor(Some(actor_of(agent)))
         .realm(view.clone())
+        .variables(variables.clone())
         .pool(Arc::new(StdMutex::new(read)))
         .plugins(plugins.cloned())
         .build();
@@ -273,11 +326,13 @@ pub(super) fn run_director(
     world: &StatePool,
     view: &RealmVariables,
     plugins: Option<&UserVocabulary>,
+    variables: &Variables,
 ) -> Result<Vec<String>, RealmError> {
     let body = compile_template(source).map_err(director_failed)?;
     let host = WeaverHost::builder()
         .profile(WeaverProfile::RealmDirector)
         .realm(view.clone())
+        .variables(variables.clone())
         .pool(Arc::new(StdMutex::new(world.clone())))
         .plugins(plugins.cloned())
         .build();
@@ -362,7 +417,7 @@ mod tests {
     fn condition_passes(condition: &str, grants: Vec<AgentGrant>, world: &StatePool) -> bool {
         let a = agent(grants, Some(condition));
         let view = build_realm_state(std::slice::from_ref(&a), &TurnInfo::opening(), None, world);
-        run_condition_passes(&a, world, &view, None)
+        run_condition_passes(&a, world, &view, None, &Variables::default())
     }
 
     /// A world with `counter.n = 7`.
@@ -431,6 +486,7 @@ mod tests {
             &world(),
             &RealmVariables::default(),
             None,
+            &Variables::default(),
         ));
         assert!(condition_passes("   ", vec![grant("counter")], &world()));
     }
@@ -616,13 +672,55 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_agent_is_known_by_its_new_name() {
+        let agents = troupe();
+        let handle = agents[2].handle.clone();
+        let mut world = StatePool::new();
+
+        world
+            .entry(AGENTS_SCOPE.into())
+            .or_default()
+            .insert(handle.clone(), json!({ "name": "Mallory" }));
+
+        let view = build_realm_state(&agents, &TurnInfo::opening(), None, &world);
+        let ctx = ToolContext::new(HashMap::new(), Default::default()).with_realm(Some(view));
+
+        assert_eq!(
+            ctx.resolve_variable("cast", &format!("agents.{handle}.name"))
+                .unwrap(),
+            Some(weaver_lang::Value::String("Mallory".into()))
+        );
+
+        let names = ctx.resolve_variable("cast", "names").unwrap().unwrap();
+
+        assert!(names.to_output_string().contains("Mallory"), "{names:?}");
+        let cast = RealmCast {
+            version_id: None,
+            agents,
+            director: None,
+            scenario: None,
+            config: Default::default(),
+            modules: Vec::new(),
+        };
+
+        let live = live_cast(&cast, &world);
+        assert_eq!(live.agents[2].name, "Mallory");
+    }
+
+    #[test]
     fn a_run_condition_reads_the_cast_around_it() {
         let agents = troupe();
         let view = build_realm_state(&agents, &TurnInfo::opening(), None, &StatePool::new());
         let mut alice = agents[2].clone();
         alice.run_condition = Some("{{cast:llm.count}} == 2".into());
 
-        assert!(run_condition_passes(&alice, &StatePool::new(), &view, None));
+        assert!(run_condition_passes(
+            &alice,
+            &StatePool::new(),
+            &view,
+            None,
+            &Variables::default()
+        ));
     }
 
     #[test]
@@ -632,7 +730,7 @@ mod tests {
         let world = StatePool::new();
 
         assert_eq!(
-            run_director("  alice\n", &world, &view, None).unwrap(),
+            run_director("  alice\n", &world, &view, None, &Variables::default()).unwrap(),
             vec!["alice".to_string()]
         );
         assert_eq!(
@@ -640,21 +738,51 @@ mod tests {
                 "{# if {{cast:llm.count}} > 1 #}bob{# else #}alice{# endif #}",
                 &world,
                 &view,
-                None
+                None,
+                &Variables::default(),
             )
             .unwrap(),
             vec!["bob".to_string()]
         );
         assert_eq!(
-            run_director(r#"{# return ["alice", "bob"] #}"#, &world, &view, None).unwrap(),
+            run_director(
+                r#"{# return ["alice", "bob"] #}"#,
+                &world,
+                &view,
+                None,
+                &Variables::default()
+            )
+            .unwrap(),
             vec!["alice".to_string(), "bob".to_string()]
         );
         // Nobody acts.
-        assert!(run_director("   ", &world, &view, None).unwrap().is_empty());
+        assert!(
+            run_director("   ", &world, &view, None, &Variables::default())
+                .unwrap()
+                .is_empty()
+        );
         // A number is not a handle.
-        assert!(run_director("{# return 1 + 1 #}", &world, &view, None).is_err());
+        assert!(
+            run_director(
+                "{# return 1 + 1 #}",
+                &world,
+                &view,
+                None,
+                &Variables::default()
+            )
+            .is_err()
+        );
         // A director may not write.
-        assert!(run_director(r#"$[set_var("a:b", 1)]"#, &world, &view, None).is_err());
+        assert!(
+            run_director(
+                r#"$[set_var("a:b", 1)]"#,
+                &world,
+                &view,
+                None,
+                &Variables::default()
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -669,6 +797,7 @@ mod tests {
             &StatePool::new(),
             &view,
             None,
+            &Variables::default(),
         )
         .await
         .unwrap();
@@ -679,7 +808,7 @@ mod tests {
     #[test]
     fn self_alias_lifts_the_own_subtree() {
         let a = agent(vec![], None);
-        let mut s = slice(&agents_world(), &read_scopes_of(&a));
+        let mut s = slice(&agents_world(), &read_scopes_of(&a, None));
         inject_self_alias(&a, &mut s);
         assert_eq!(s["self"]["stamina"], json!(3));
         // Only the own subtree was granted and aliased.
@@ -773,7 +902,7 @@ mod tests {
         // Turn zero: nobody has acted, so the opening is the player's.
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["me".to_string()]
         );
 
@@ -784,7 +913,7 @@ mod tests {
         };
         let view = build_realm_state(&cast, &after_llm, None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["me".to_string()]
         );
 
@@ -795,7 +924,7 @@ mod tests {
         };
         let view = build_realm_state(&cast, &after_player, None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["alice".to_string()]
         );
     }
@@ -817,7 +946,7 @@ mod tests {
 
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         assert_eq!(
-            run_director(&source, &world, &view, None).unwrap(),
+            run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
             vec!["alice".to_string()],
             "a cast with nobody to hand back to still runs the lottery"
         );
@@ -847,7 +976,7 @@ mod tests {
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         for _ in 0..50 {
             assert_eq!(
-                run_director(&source, &world, &view, None).unwrap(),
+                run_director(&source, &world, &view, None, &Variables::default()).unwrap(),
                 vec!["alice".to_string()],
                 "the whole weight sits on alice"
             );
@@ -856,7 +985,9 @@ mod tests {
         let world = weighted(0.5, 0.5);
         let view = build_realm_state(&cast, &TurnInfo::opening(), None, &world);
         let picked: std::collections::BTreeSet<String> = (0..200)
-            .flat_map(|_| run_director(&source, &world, &view, None).unwrap())
+            .flat_map(|_| {
+                run_director(&source, &world, &view, None, &Variables::default()).unwrap()
+            })
             .collect();
         assert_eq!(
             picked,

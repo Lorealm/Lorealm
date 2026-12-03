@@ -88,6 +88,9 @@ Messages containing quoted values are examples; the interpolated part varies.
 | `character.not_found` | 404 | That character no longer exists. |
 | `character.unsupported_format` | 400 | Unsupported card format 'chara_card_v1' — expected chara_card_v2. |
 | `character.unsupported_media_type` | 415 | That image format isn't supported. |
+| `chat.bad_file` | 422 | That chat file can't be read: line 3 isn't valid JSON. |
+| `chat.bad_image` | 422 | That image can't be attached. Upload it again. |
+| `chat.not_exportable` | 409 | Only chats with a single character can be exported. |
 | `chat.not_found` | 404 | That conversation no longer exists. |
 | `chat.provider_failed` | 502 | Could not reach the model provider: timed out. |
 | `chat.realm_conversation` | 409 | Realm conversations advance through their turn endpoints. |
@@ -184,6 +187,11 @@ in `contract_surface()`:
 | `character.no_files` | 400 | Import request contained no files. |
 | `context.evaluation_failed` | 400 | ContextWeaver could not build the context. |
 | `context.plugin_failed` | 400 | A ContextWeaver plugin failed. |
+| `import.download_failed` | 502 | A file imported by URL couldn't be downloaded. |
+| `import.host_not_allowed` | 403 | URL imports from that host aren't allowed in `imports.hosts`. |
+| `import.invalid_url` | 400 | The import URL isn't an http(s) link. |
+| `import.plugin_failed` | 502 | The plugin importing from that host failed; its log says why. |
+| `import.too_large` | 413 | A file imported by URL is over `characters.upload_limit_mb`. |
 | `lorebook.evaluation_failed` | 400 | ContextWeaver could not evaluate the lorebook. |
 | `lorebook.invalid_yaml` | 400 | Uploaded lorebook YAML failed to parse. |
 | `tokenizer.empty_file` | 400 | Tokenizer upload was empty. |

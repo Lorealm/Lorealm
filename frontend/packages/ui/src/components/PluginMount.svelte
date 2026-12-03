@@ -12,7 +12,8 @@
 		entry,
 		context,
 		conversation = null,
-		message = null
+		message = null,
+		insert
 	}: {
 		handle: string;
 		entry: string;
@@ -20,6 +21,8 @@
 		/** Where the slot is, sent with every call the plugin makes. */
 		conversation?: Snowflake | null;
 		message?: Snowflake | null;
+		/** Backs `lorealm.insert`; a slot beside no editor leaves it out. */
+		insert?: (text: string) => void;
 	} = $props();
 
 	const api = useApi();
@@ -79,7 +82,8 @@
 			onContext(listener) {
 				listeners.add(listener);
 				return () => listeners.delete(listener);
-			}
+			},
+			insert: (text) => insert?.(text)
 		};
 
 		void (async () => {

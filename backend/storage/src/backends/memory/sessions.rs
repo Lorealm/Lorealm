@@ -37,7 +37,14 @@ impl SessionStorage for MemoryStorage {
         let sessions = self.sessions.read().await;
         let now = Utc::now();
 
-        Ok(sessions.get(token).filter(|s| s.expires_at > now).cloned())
+        let session = sessions.get(token).or_else(|| {
+            sessions.values().find(|s| {
+                s.previous_token.as_deref() == Some(token)
+                    && s.grace_expires_at.is_some_and(|grace| grace > now)
+            })
+        });
+
+        Ok(session.filter(|s| s.expires_at > now).cloned())
     }
 
     async fn delete_session(&self, token: &str) -> Result<bool, StorageError> {
@@ -85,7 +92,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none() && s.token == old_token_hash)
             .cloned()
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
@@ -113,7 +120,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
         session.expires_at = new_expires_at;
@@ -125,7 +132,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == id)
+            .find(|s| s.id == id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(id.to_string()))?;
 
         session.revoked_at = Some(Utc::now());
@@ -156,7 +163,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
         session.csrf_token = new_csrf_hash.to_string();
@@ -170,7 +177,7 @@ impl SessionStorage for MemoryStorage {
 
         let session = sessions
             .values_mut()
-            .find(|s| s.id == session_id)
+            .find(|s| s.id == session_id && s.revoked_at.is_none())
             .ok_or(StorageError::NotFound(session_id.to_string()))?;
 
         session.requests_since_csrf_rotation += 1;

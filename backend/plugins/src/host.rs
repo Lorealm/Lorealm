@@ -26,9 +26,10 @@ pub struct EvalContextHandle;
 
 use lorealm::plugin::types::{
     Block, ChatMessage, CommandCall, CommandSignature, CustomEvent, Finalizing, FrontendCall,
-    Generated, Hook, HttpRequest, HttpResponse, Level, LorebookActivation, LorebookEntry, Message,
-    MessageRange, Persona, ProcessorCall, ProcessorSignature, PromptAssembly, SourceCall,
-    SourceNode, ToolInvocation, ToolOutput, TurnEnded, TurnStarted, UserInput, Verdict,
+    FunctionCall, Generated, Hook, HttpRequest, HttpResponse, Level, LorebookActivation,
+    LorebookEntry, Message, MessageRange, Persona, ProcessorCall, ProcessorSignature,
+    PromptAssembly, SourceCall, SourceNode, ToolInvocation, ToolOutput, TurnEnded, TurnStarted,
+    UserInput, Verdict,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -64,7 +65,7 @@ impl From<wasmtime::Error> for PluginError {
 
 /// The plugin API this server runs: the version of the `lorealm:plugin` WIT
 /// package. Changes whenever `wit/plugin.wit` does.
-pub const API_VERSION: Version = Version::new(0, 1, 0);
+pub const API_VERSION: Version = Version::new(0, 3, 0);
 
 /// Refuses a plugin built for another plugin API. The match is exact, since
 /// any change to the WIT can stop a built component from loading.
@@ -115,6 +116,7 @@ impl ResourceLimiter for MemoryLimit {
 
 const MAX_DATA_KEY: usize = 256;
 const MAX_DATA_VALUE: usize = 1024 * 1024;
+const MAX_IMAGE: usize = 20 * 1024 * 1024;
 
 /// The variables of the evaluation a command runs in, as JSON.
 pub trait CommandContext {
@@ -158,6 +160,17 @@ pub trait HostServices: Send + Sync {
     ) -> Result<String, String>;
     /// Sends `payload`, as JSON, to the plugin's frontend.
     async fn send_frontend(&self, name: String, payload: String) -> Result<(), String>;
+    /// Stores an image, returning its `sha256:` URI.
+    async fn store_image(&self, bytes: Vec<u8>) -> Result<String, String>;
+    /// Calls `provider`'s function `name` for the plugin, returning its JSON
+    /// result.
+    async fn call_function(
+        &self,
+        provider: String,
+        name: String,
+        args: String,
+        conversation: Option<i64>,
+    ) -> Result<String, String>;
     /// Receives what the plugin and the host logged during one call.
     async fn log(&self, entries: Vec<LogEntry>);
 }
@@ -180,6 +193,10 @@ pub struct PluginState {
     handle: String,
     /// The manifest's `[provides] events`.
     provides: Vec<String>,
+    /// The manifest's `[provides] functions`.
+    functions: Vec<String>,
+    /// The plugins it may call; The ones listed in `requires` and `recommends`.
+    dependencies: Vec<String>,
     /// The topics passed to `subscribe`.
     subscriptions: Vec<String>,
     /// What the current call emitted, as `(topic, payload)`.
@@ -376,6 +393,38 @@ impl lorealm::plugin::host::Host for PluginState {
         Ok(())
     }
 
+    async fn call_function(&mut self, function: String, args: String) -> Result<String, String> {
+        if self.initializing {
+            return Err("functions can't be called during `init`".into());
+        }
+        let Some((provider, name)) = function.split_once('.') else {
+            return Err(format!("`{function}` isn't `handle.name`"));
+        };
+        if !self.dependencies.iter().any(|d| d == provider) {
+            let message =
+                format!("`{provider}` isn't in the manifest's `requires` or `recommends`");
+            self.logs
+                .record(Level::Warn, LogSource::Host, message.clone());
+            return Err(message);
+        }
+
+        // Time spent waiting doesn't count toward the limit.
+        let start = Instant::now();
+
+        let result = self
+            .services
+            .call_function(
+                provider.to_owned(),
+                name.to_owned(),
+                args,
+                self.conversation,
+            )
+            .await;
+
+        self.waited += start.elapsed();
+        result
+    }
+
     async fn send_frontend(&mut self, name: String, payload: String) -> Result<(), String> {
         self.services.send_frontend(name, payload).await
     }
@@ -389,6 +438,12 @@ impl lorealm::plugin::host::Host for PluginState {
         self.services.settings().await
     }
 
+    #[tracing::instrument(
+        level = "debug",
+        name = "plugin.http_fetch",
+        skip_all,
+        fields(host = url::Url::parse(&request.url).ok().and_then(|u| u.host_str().map(str::to_owned)))
+    )]
     async fn http_fetch(&mut self, request: HttpRequest) -> Result<HttpResponse, String> {
         self.require("net:fetch")?;
         if !allowed(&self.hosts, &request.url) {
@@ -412,6 +467,7 @@ impl lorealm::plugin::host::Host for PluginState {
         self.services.messages(conversation, range).await
     }
 
+    #[tracing::instrument(level = "debug", name = "plugin.generate", skip_all)]
     async fn generate(
         &mut self,
         messages: Vec<Message>,
@@ -446,6 +502,14 @@ impl lorealm::plugin::host::Host for PluginState {
     async fn delete_data(&mut self, key: String) -> Result<(), String> {
         self.require_data_key(&key)?;
         self.services.delete_data(key).await
+    }
+
+    async fn store_image(&mut self, bytes: Vec<u8>) -> Result<String, String> {
+        self.require("media:write")?;
+        if bytes.len() > MAX_IMAGE {
+            return Err(format!("images must be at most {MAX_IMAGE} bytes"));
+        }
+        self.services.store_image(bytes).await
     }
 }
 
@@ -495,6 +559,7 @@ impl PluginHost {
     }
 
     /// Reads `manifest.toml` from `dir` and compiles the backend component.
+    #[tracing::instrument(level = "debug", name = "plugin.compile", skip_all)]
     pub fn compile(&self, dir: &Path) -> Result<PluginPackage, PluginError> {
         let manifest = Manifest::from_dir(dir)?;
         check_api(&manifest)?;
@@ -507,6 +572,7 @@ impl PluginHost {
 
     /// Mounts `package` and calls its `init`. The plugin is granted the
     /// permissions its manifest declares.
+    #[tracing::instrument(level = "debug", name = "plugin.instantiate", skip_all)]
     pub async fn instantiate(
         &self,
         package: &PluginPackage,
@@ -530,6 +596,16 @@ impl PluginHost {
             registrations: Registrations::default(),
             handle: package.manifest.plugin.handle.clone(),
             provides: package.manifest.provides.events.clone(),
+            functions: package.manifest.provides.functions.clone(),
+            dependencies: {
+                let compatibility = &package.manifest.compatibility;
+                compatibility
+                    .requires
+                    .keys()
+                    .chain(&compatibility.recommends)
+                    .cloned()
+                    .collect()
+            },
             subscriptions: Vec::new(),
             emitted: Vec::new(),
             initializing: true,
@@ -835,6 +911,45 @@ impl LoadedPlugin {
         }
     }
 
+    /// Calls the plugin's registered `import` function. Should only be called if
+    /// the Plugin has declared an import through the manifest.
+    pub async fn call_import(&mut self, url: String) -> Result<Vec<u8>, PluginError> {
+        match self.handle(Event::Import(url)).await? {
+            Response::Import(bytes) => Ok(bytes),
+            _ => Err(mismatch("import")),
+        }
+    }
+
+    /// Calls one of the plugin's `[provides] functions` for `caller`, with
+    /// JSON arguments.
+    pub async fn call_function(
+        &mut self,
+        caller: String,
+        name: String,
+        args: String,
+        conversation: Option<i64>,
+    ) -> Result<String, PluginError> {
+        let state = self.store.data();
+        if !state.functions.contains(&name) {
+            return Err(PluginError::Call(format!(
+                "`{}` doesn't provide a function `{name}`",
+                state.handle
+            )));
+        }
+        match self
+            .handle(Event::Function(FunctionCall {
+                caller,
+                name,
+                args,
+                conversation,
+            }))
+            .await?
+        {
+            Response::Function(value) => Ok(value),
+            _ => Err(mismatch("function")),
+        }
+    }
+
     /// Delivers an event emitted under `topic`. Does nothing if the plugin
     /// didn't subscribe to it.
     pub async fn custom_event(
@@ -860,6 +975,12 @@ impl LoadedPlugin {
         std::mem::take(&mut self.store.data_mut().emitted)
     }
 
+    #[tracing::instrument(
+        level = "debug",
+        name = "plugin.hook",
+        skip_all,
+        fields(hook = hook_name(&event), waited_ms = tracing::field::Empty)
+    )]
     async fn handle(&mut self, event: Event) -> Result<Response, PluginError> {
         self.store.set_epoch_deadline(self.deadline);
         let state = self.store.data_mut();
@@ -873,11 +994,38 @@ impl LoadedPlugin {
             Err(err) => Err(err.into()),
         };
         let result = out_of_memory(&mut self.store, result);
+        // Time spent in host calls (fetches, generations), not in the plugin.
+        tracing::Span::current().record("waited_ms", self.store.data().waited.as_millis() as u64);
         flush_logs(&mut self.store, result.as_ref().err()).await;
         if result.is_err() {
             self.store.data_mut().emitted.clear();
         }
         result
+    }
+}
+
+/// The hook an event runs, for spans.
+fn hook_name(event: &Event) -> &'static str {
+    match event {
+        Event::PromptBuild(_) => "prompt-build",
+        Event::LorebookActivate(_) => "lorebook-activate",
+        Event::Source(_) => "source",
+        Event::Function(_) => "function",
+        Event::Frontend(_) => "frontend",
+        Event::Import(_) => "import",
+        Event::AfterGenerate(_) => "after-generate",
+        Event::MessageFinalize(_) => "message-finalize",
+        Event::UserMessage(_) => "user-message",
+        Event::TurnStart(_) => "turn-start",
+        Event::TurnEnd(_) => "turn-end",
+        Event::ToolCall(_) => "tool-call",
+        Event::ToolResult(_) => "tool-result",
+        Event::Command(_) => "command",
+        Event::Processor(_) => "processor",
+        Event::Custom(_) => "custom",
+        Event::Upgrade(_) => "upgrade",
+        Event::SettingsChanged => "settings-changed",
+        Event::Shutdown => "shutdown",
     }
 }
 
@@ -887,7 +1035,9 @@ fn acting(event: &Event) -> (Option<i64>, bool) {
         Event::PromptBuild(prompt) => (prompt.conversation, false),
         Event::LorebookActivate(activation) => (activation.conversation, false),
         Event::Source(call) => (call.conversation, false),
+        Event::Function(call) => (call.conversation, false),
         Event::Frontend(call) => (call.conversation, call.blocking),
+        Event::Import(_) => (None, true),
         Event::AfterGenerate(generated) => (Some(generated.conversation), false),
         Event::MessageFinalize(reply) => (Some(reply.conversation), false),
         Event::UserMessage(input) => (Some(input.conversation), false),
@@ -924,7 +1074,7 @@ fn ticks(time: Duration) -> u64 {
 
 /// Whether `url` is http(s) to one of `hosts`. A host alone allows the
 /// scheme's default port; `host:port` allows that port.
-fn allowed(hosts: &[String], url: &str) -> bool {
+pub fn allowed(hosts: &[String], url: &str) -> bool {
     let Ok(url) = url::Url::parse(url) else {
         return false;
     };

@@ -34,7 +34,9 @@
 		"stopPlugin": "Arrêter {name}",
 		"stopGenerating": "Arrêter la génération",
 		"commands": "Commandes",
-		"removeAction": "Remove {label}"
+		"removeAction": "Remove {label}",
+		"removeImage": "Remove image",
+		"uploadingImage": "Uploading image…"
 	},
 	"message": {
 		"you": "Vous",
@@ -43,10 +45,13 @@
 		"ranCommand": "/{name} exécutée",
 		"inspectContext": "Inspecter le contexte",
 		"continue": "Poursuivre cette réponse",
+		"showWidgets": "Show widgets here",
 		"thoughts": "Réflexions",
 		"thinking": "Réflexion…",
 		"swipe": "Swipe",
-		"confirmDelete": "Delete this message and its replies?"
+		"confirmDelete": "Delete this message and its replies?",
+		"image": "Attached image",
+		"closeImage": "Close"
 	},
 	"setup": {
 		"title": "Bienvenue dans Lorealm",
@@ -137,6 +142,9 @@
 		},
 		"rawHint": "Afficher le contexte en texte brut",
 		"raw": "Brut",
+		"squashHint": "Show adjacent messages from the same role merged into one",
+		"squash": "Squash",
+		"stateRawHint": "Show persistent state as raw key/value pairs instead of a tree",
 		"noTraceLong": "Ce message ne contient aucune trace de contexte. Seuls les tours générés par le pipeline weaver en enregistrent une.",
 		"noContextBlocks": "Le pipeline n’a produit aucun bloc de contexte pour ce tour.",
 		"msgs": "{count, number} msg",
@@ -184,6 +192,21 @@
 		"messages": "{count, plural, one {# message} many {# messages} other {# messages}}",
 		"delete": "Supprimer la conversation",
 		"loading": "Chargement…",
-		"empty": "Aucune conversation avec ce personnage pour l’instant."
+		"empty": "Aucune conversation avec ce personnage pour l’instant.",
+		"rename": "Rename conversation",
+		"titleLabel": "Conversation title",
+		"renameFailed": "Could not rename conversation",
+		"export": "Export conversation",
+		"exportLorealm": "Lorealm file (keeps every branch)",
+		"exportSillyTavern": "SillyTavern chat",
+		"exportFailed": "Could not export conversation",
+		"exportTitle": "Export {name} for SillyTavern",
+		"fileLabel": "Lorealm conversation",
+		"sillyTavernLabel": "SillyTavern chat",
+		"chatFileLabel": "SillyTavern chat or Lorealm conversation",
+		"fileFallback": "conversation",
+		"import": "Import a chat from SillyTavern or Lorealm",
+		"importFailed": "Could not import conversation",
+		"importedWithNotes": "Conversation imported, with some things left out"
 	}
 }
