@@ -50,7 +50,16 @@ impl CommandService {
 
     /// Every command this user can invoke as `/name`.
     pub async fn list(&self, user_id: Snowflake) -> Result<Vec<UserTool>, CommandError> {
-        Ok(self.tools.list_commands(user_id).await?)
+        let mut commands = self.tools.list_commands(user_id).await?;
+        let Some(plugins) = self.plugins.vocabulary(user_id).await else {
+            return Ok(commands);
+        };
+        for row in plugins.tool_rows(user_id) {
+            if row.surface.callable_by_user() && !commands.iter().any(|c| c.name == row.name) {
+                commands.push(row);
+            }
+        }
+        Ok(commands)
     }
 
     /// Evaluate one command body against a conversation.
@@ -70,12 +79,18 @@ impl CommandService {
             return Err(CommandError::NotOwned(conversation_id));
         }
 
-        // Shipped rows belong to no user, so the ownership gate in `get_tool`
-        // would reject them; `infer` resolves the model's builtins the same way.
-        let command = match builtin_tool(command_id) {
-            Some(shipped) => shipped,
+        let plugins = (self.plugins.vocabulary(user_id).await)
+            .map(|v| v.in_conversation(Some(conversation_id)));
+        
+        let plugin_row = plugins
+            .as_ref()
+            .and_then(|v| v.tool_row(user_id, command_id));
+        
+        let command = match builtin_tool(command_id).or(plugin_row) {
+            Some(unstored) => unstored,
             None => self.tools.get_tool(command_id, user_id).await?,
         };
+        
         if !command.surface.callable_by_user() {
             return Err(CommandError::NotACommand(command.name));
         }
@@ -115,7 +130,7 @@ impl CommandService {
                 cancel: cancel.clone(),
             })
             .cancel(cancel.clone())
-            .plugins(self.plugins.vocabulary(user_id).await)
+            .plugins(plugins)
             .build();
 
         let body = compile_template(&command.body).map_err(|e| failed(e.to_string()))?;

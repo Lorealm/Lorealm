@@ -87,8 +87,8 @@ pub mod host {
 
     pub use raw::{
         active_persona, delete_data, generate, http_fetch, load_data, log, messages, persist_data,
-        register_command, register_hook, register_processor, register_source_node, subscribe,
-        unsubscribe,
+        register_command, register_hook, register_processor, register_source_node, register_tool,
+        store_image, subscribe, unsubscribe,
     };
 
     /// The user's settings, with defaults applied. `T` is a struct with a
@@ -134,7 +134,7 @@ pub mod host {
 /// load order.
 pub trait Plugin: Sized + Send + 'static {
     /// Called once after the plugin is mounted. Register hooks, commands,
-    /// processors and source nodes here, with [`host`].
+    /// processors, tools and source nodes here, with [`host`].
     fn init() -> Result<Self>;
 
     /// Fired after all Lorealm's internal prompt building has resolved.
@@ -166,6 +166,27 @@ pub trait Plugin: Sized + Send + 'static {
     /// Returns a JSON value
     fn processor(&mut self, call: ProcessorCall) -> Result<Value> {
         unhandled("processor", call)
+    }
+
+    /// Fired when the model calls one of your tools, or the user runs one as
+    /// `/name`. Register tools with [`host::register_tool`].
+    ///
+    /// `call.args` is a JSON object with a field per parameter. To show an
+    /// image, store it with [`host::store_image`] and put its URI in
+    /// [`ToolReply::images`].
+    ///
+    /// ```ignore
+    /// fn tool(&mut self, call: ToolRun) -> Result<ToolReply> {
+    ///     let args: Value = serde_json::from_str(&call.args)?;
+    ///     let png = self.render(args["prompt"].as_str().unwrap_or(&call.rest))?;
+    ///     Ok(ToolReply {
+    ///         output: Some(json!("Generated the image.").to_string()),
+    ///         images: vec![host::store_image(&png)?],
+    ///     })
+    /// }
+    /// ```
+    fn tool(&mut self, call: ToolRun) -> Result<ToolReply> {
+        unhandled("tool", call)
     }
 
     /// Fired whenever a Source Node you declared was requested through
@@ -372,6 +393,7 @@ pub mod __private {
                 Response::Command(plugin.command(call)?.map(|value| value.to_string()))
             }
             Event::Processor(call) => Response::Processor(plugin.processor(call)?.to_string()),
+            Event::Tool(call) => Response::Tool(plugin.tool(call)?),
             Event::Source(call) => Response::Source(plugin.source(call)?),
             Event::Frontend(call) => Response::Frontend(plugin.frontend(call)?.to_string()),
             Event::Import(url) => Response::Import(plugin.import(url)?),

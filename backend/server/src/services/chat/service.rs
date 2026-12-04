@@ -1189,6 +1189,15 @@ impl ChatService {
         let plugins = match offers_tools {
             true => self.plugins.vocabulary_with(owner, &policy.modules).await,
             false => None,
+        }
+        .map(|v| v.in_conversation(policy.conversation));
+        let plugin_rows = plugins
+            .as_ref()
+            .map(|v| v.tool_rows(owner))
+            .unwrap_or_default();
+
+        let unstored = |id: Snowflake| {
+            builtin_tool(id).or_else(|| plugin_rows.iter().find(|r| r.id == id).cloned())
         };
 
         let mut host = WeaverHost::builder()
@@ -1220,12 +1229,23 @@ impl ChatService {
         let effect_sink = sinks.effects;
 
         let mut rows = match &policy.tool_ids {
-            None => self.tools.list_enabled(owner).await?,
+            None => {
+                let mut rows = self.tools.list_enabled(owner).await?;
+                for row in plugin_rows.iter().filter(|r| r.surface.callable_by_model()) {
+                    // The user's own tools win a clash, then earlier plugins.
+                    if rows.iter().any(|r| r.name == row.name) {
+                        tracing::warn!(tool = %row.name, "a plugin tool's name is taken; skipped");
+                        continue;
+                    }
+                    rows.push(row.clone());
+                }
+                rows
+            }
             Some(ids) => {
                 let mut rows = Vec::with_capacity(ids.len());
 
                 for id in ids {
-                    rows.push(match builtin_tool(*id) {
+                    rows.push(match unstored(*id) {
                         Some(tool) => tool,
                         None => self.tools.get_tool(*id, owner).await?,
                     });
@@ -1248,7 +1268,7 @@ impl ChatService {
             if rows.iter().any(|r| r.id == *id) {
                 continue;
             }
-            rows.push(match builtin_tool(*id) {
+            rows.push(match unstored(*id) {
                 Some(tool) => tool,
                 None => match self.tools.get_tool(*id, owner).await {
                     Ok(tool) => tool,

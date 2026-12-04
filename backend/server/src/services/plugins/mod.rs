@@ -1550,6 +1550,14 @@ impl HostServices for UserServices {
         Ok(self.resolved_settings().await?.to_string())
     }
 
+    async fn granted_hosts(&self) -> Vec<String> {
+        let source = self.settings.as_deref().unwrap_or("#inputs");
+        match self.resolved_settings().await {
+            Ok(values) => settings::granted_hosts(source, &values),
+            Err(_) => Vec::new(),
+        }
+    }
+
     async fn http_fetch(&self, mut request: HttpRequest) -> Result<HttpResponse, String> {
         let names: Vec<String> = request
             .headers

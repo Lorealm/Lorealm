@@ -40,7 +40,7 @@ This crate's version is the plugin API version it targets. A server only runs pl
 
 ```toml
 [plugin]
-api = "0.3.0"
+api = "0.4.0"
 ```
 
 The API isn't stable before 1.0: each new version needs a rebuild against the matching release of this crate, and may need changes.
@@ -48,7 +48,7 @@ The API isn't stable before 1.0: each new version needs a rebuild against the ma
 ## What's in it
 
 - `Plugin`: one method per hook and per kind of call. Implement the ones `init` registers.
-- `host`: what the server offers, such as `register_hook`, `settings`, `messages`, `generate`, `http_fetch` and `persist_data`.
+- `host`: what the server offers, such as `register_hook`, `register_tool`, `settings`, `messages`, `generate`, `http_fetch` and `persist_data`.
 - `Result` and `Error`: `?` works on any error that can be displayed, and the message reaches the user or the plugin's log.
 - `bindings`: the generated bindings as they are, for anything the rest doesn't cover.
 
@@ -86,3 +86,36 @@ A `settings.wtn` file also provides some utilities for formatting your settings 
 - `Row(entries)`
 - `Column(entries)`
 - `Tabs([Tab(title, entries), ...])`
+
+### URL settings
+
+A `Ref<Url>` setting holds an address the user enters, such as where their image server runs. Write its default with `Url(...)`:
+
+```wtn
+#inputs
+// Where your ComfyUI runs
+base: Ref<Url> = Url("http://localhost:7860")
+```
+
+The plugin may send requests to the host of the URL the user saves, as if it were in `[network] hosts`. `host::settings` returns the value as `{ "Url": "http://localhost:7860" }`.
+
+## Tools
+
+`host::register_tool` offers a tool to the model, a `/name` command to the user, or both. Calls arrive in `Plugin::tool`. Images in its reply are attached to the message the call produces.
+
+```rust
+host::register_tool(&ToolSignature {
+    name: "imagine".into(),
+    display_name: Some("Imagine".into()),
+    description: "Generate an image of a scene".into(),
+    params: vec![ToolParam {
+        name: "prompt".into(),
+        description: "What the image shows".into(),
+        value_type: ParamType::String,
+        required: false,
+    }],
+    surface: ToolSurface::Both,
+})?;
+```
+
+Run as a command, `/imagine a lighthouse at dusk` passes `a lighthouse at dusk` as `call.rest`.

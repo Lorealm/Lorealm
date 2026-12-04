@@ -28,8 +28,8 @@ use lorealm::plugin::types::{
     Block, ChatMessage, CommandCall, CommandSignature, CustomEvent, Finalizing, FrontendCall,
     FunctionCall, Generated, Hook, HttpRequest, HttpResponse, Level, LorebookActivation,
     LorebookEntry, Message, MessageRange, Persona, ProcessorCall, ProcessorSignature,
-    PromptAssembly, SourceCall, SourceNode, ToolInvocation, ToolOutput, TurnEnded, TurnStarted,
-    UserInput, Verdict,
+    PromptAssembly, SourceCall, SourceNode, ToolInvocation, ToolOutput, ToolReply, ToolRun,
+    ToolSignature, TurnEnded, TurnStarted, UserInput, Verdict,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -65,7 +65,7 @@ impl From<wasmtime::Error> for PluginError {
 
 /// The plugin API this server runs: the version of the `lorealm:plugin` WIT
 /// package. Changes whenever `wit/plugin.wit` does.
-pub const API_VERSION: Version = Version::new(0, 3, 0);
+pub const API_VERSION: Version = Version::new(0, 4, 0);
 
 /// Refuses a plugin built for another plugin API. The match is exact, since
 /// any change to the WIT can stop a built component from loading.
@@ -141,7 +141,11 @@ pub trait HostServices: Send + Sync {
     async fn delete_data(&self, key: String) -> Result<(), String>;
     /// The user's settings for the plugin, as a JSON object.
     async fn settings(&self) -> Result<String, String>;
-    /// Sends a request to a host the manifest allows.
+    /// The hosts the user granted the plugin by saving a URL in its settings.
+    async fn granted_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Sends a request to a host the manifest allows, or the user granted.
     async fn http_fetch(&self, request: HttpRequest) -> Result<HttpResponse, String>;
     /// The active branch of one of the user's conversations, oldest first.
     async fn messages(
@@ -181,6 +185,14 @@ pub struct Registrations {
     pub commands: Vec<CommandSignature>,
     pub processors: Vec<ProcessorSignature>,
     pub source_nodes: Vec<SourceNode>,
+    pub tools: Vec<ToolSignature>,
+}
+
+impl Registrations {
+    fn callable_names(&self) -> impl Iterator<Item = &String> {
+        let commands = self.commands.iter().map(|c| &c.name);
+        commands.chain(self.tools.iter().map(|t| &t.name))
+    }
 }
 
 /// Per-instance store data.
@@ -340,9 +352,40 @@ impl lorealm::plugin::host::Host for PluginState {
     }
 
     async fn register_command(&mut self, command: CommandSignature) -> Result<(), String> {
-        let taken = self.registrations.commands.iter().map(|c| &c.name);
+        let taken = self.registrations.callable_names();
         self.check_registration("command", &command.name, taken)?;
         self.registrations.commands.push(command);
+        Ok(())
+    }
+
+    async fn register_tool(&mut self, tool: ToolSignature) -> Result<(), String> {
+        let taken = self.registrations.callable_names();
+        self.check_registration("tool", &tool.name, taken)?;
+        
+        for (i, param) in tool.params.iter().enumerate() {
+            if !is_identifier(&param.name) {
+                return Err(format!(
+                    "tool `{}`: parameter name `{}` must be an identifier ([A-Za-z_][A-Za-z0-9_]*)",
+                    tool.name, param.name
+                ));
+            }
+            
+            if param.name == "rest" {
+                return Err(format!(
+                    "tool `{}`: `rest` is reserved; the tool receives it as `rest`",
+                    tool.name
+                ));
+            }
+            
+            if tool.params[..i].iter().any(|p| p.name == param.name) {
+                return Err(format!(
+                    "tool `{}`: parameter `{}` is declared twice",
+                    tool.name, param.name
+                ));
+            }
+        }
+        
+        self.registrations.tools.push(tool);
         Ok(())
     }
 
@@ -446,10 +489,17 @@ impl lorealm::plugin::host::Host for PluginState {
     )]
     async fn http_fetch(&mut self, request: HttpRequest) -> Result<HttpResponse, String> {
         self.require("net:fetch")?;
-        if !allowed(&self.hosts, &request.url) {
-            let message = format!("`{}` isn't in the manifest's network hosts", request.url);
+        if !allowed(&self.hosts, &request.url)
+            && !allowed(&self.services.granted_hosts().await, &request.url)
+        {
+            let message = format!(
+                "`{}` isn't in the manifest's network hosts or a URL in the user's settings",
+                request.url
+            );
+            
             self.logs
                 .record(Level::Warn, LogSource::Host, message.clone());
+            
             return Err(message);
         }
         let start = Instant::now();
@@ -867,6 +917,26 @@ impl LoadedPlugin {
         }
     }
 
+    /// Calls a registered tool with its arguments as a JSON object.
+    pub async fn call_tool(
+        &mut self,
+        name: String,
+        args: String,
+        rest: String,
+        conversation: Option<i64>,
+    ) -> Result<ToolReply, PluginError> {
+        let run = ToolRun {
+            name,
+            args,
+            rest,
+            conversation,
+        };
+        match self.handle(Event::Tool(run)).await? {
+            Response::Tool(reply) => Ok(reply),
+            _ => Err(mismatch("tool")),
+        }
+    }
+
     /// Resolves a registered source node, given its settings as a JSON object.
     pub async fn resolve_source(
         &mut self,
@@ -1022,6 +1092,7 @@ fn hook_name(event: &Event) -> &'static str {
         Event::ToolResult(_) => "tool-result",
         Event::Command(_) => "command",
         Event::Processor(_) => "processor",
+        Event::Tool(_) => "tool",
         Event::Custom(_) => "custom",
         Event::Upgrade(_) => "upgrade",
         Event::SettingsChanged => "settings-changed",
@@ -1036,6 +1107,7 @@ fn acting(event: &Event) -> (Option<i64>, bool) {
         Event::LorebookActivate(activation) => (activation.conversation, false),
         Event::Source(call) => (call.conversation, false),
         Event::Function(call) => (call.conversation, false),
+        Event::Tool(run) => (run.conversation, false),
         Event::Frontend(call) => (call.conversation, call.blocking),
         Event::Import(_) => (None, true),
         Event::AfterGenerate(generated) => (Some(generated.conversation), false),

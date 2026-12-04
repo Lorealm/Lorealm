@@ -123,7 +123,7 @@ mod tests {
             description = ""
             author = "Test"
             version = "{version}"
-            api = "0.3.0"
+            api = "0.4.0"
 
             [compatibility]
             {compat}

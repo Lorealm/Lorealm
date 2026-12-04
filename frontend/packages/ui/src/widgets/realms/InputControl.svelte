@@ -13,6 +13,8 @@
 				return { from: ty.min, to: ty.max };
 			case 'object':
 				return Object.fromEntries(ty.fields.map((f) => [f.name, blankFor(f)]));
+			case 'reference':
+				return ty.ref_name === 'Url' ? null : '';
 			default:
 				return '';
 		}
@@ -111,6 +113,18 @@
 			</button>
 		</div>
 	{/if}
+{:else if ty.type === 'reference' && ty.ref_name === 'Url'}
+	<input
+		type="url"
+		class="text"
+		aria-label={ariaLabel}
+		placeholder="http://localhost:7860"
+		value={(value as { Url?: string } | null)?.Url ?? ''}
+		onchange={(e) => {
+			const url = e.currentTarget.value.trim();
+			onchange(url ? { Url: url } : null);
+		}}
+	/>
 {:else if ty.type === 'reference' && ty.kind === null}
 	{@const keys = connectionStore.secretsFor(ty.ref_name)}
 	{#if keys.length}

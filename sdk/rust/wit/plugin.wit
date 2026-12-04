@@ -1,4 +1,4 @@
-package lorealm:plugin@0.3.0;
+package lorealm:plugin@0.4.0;
 
 interface types {
     enum role {
@@ -106,6 +106,45 @@ interface types {
         properties: list<param>,
     }
 
+    /// Where a tool can be called from.
+    enum tool-surface {
+        /// The model can call it during a reply.
+        tool,
+        /// The user can run it as `/name`.
+        command,
+        /// Both.
+        both,
+    }
+
+    /// The type of a tool parameter.
+    enum param-type {
+        %string,
+        number,
+        %bool,
+        object,
+        string-list,
+        number-list,
+    }
+
+    record tool-param {
+        name: string,
+        /// Tells the model, or the user, what to pass.
+        description: string,
+        value-type: param-type,
+        required: bool,
+    }
+
+    /// A tool the model can call, a `/name` command the user can run, or both.
+    record tool-signature {
+        name: string,
+        /// Shown in lists and the command picker instead of `name`.
+        display-name: option<string>,
+        /// What it does. The model reads this to decide when to call it.
+        description: string,
+        params: list<tool-param>,
+        surface: tool-surface,
+    }
+
     /// A context template node, listed under the plugin's source.
     record source-node {
         id: string,
@@ -139,6 +178,28 @@ interface types {
     record processor-call {
         name: string,
         properties: list<tuple<string, json>>,
+    }
+
+    /// A call to one of the plugin's tools.
+    record tool-run {
+        name: string,
+        /// A JSON object with a field for each parameter. A missing optional
+        /// one is `null`.
+        args: json,
+        /// For a `/name` command, the text after its `key=value` arguments.
+        /// Empty when the model calls it.
+        rest: string,
+        /// The conversation it runs in, if any.
+        conversation: option<s64>,
+    }
+
+    /// What a tool call returns.
+    record tool-reply {
+        /// What the model sees, or the command's output. `none` returns nothing.
+        output: option<json>,
+        /// `sha256:` URIs from `store-image`, attached to the message the call
+        /// produces.
+        images: list<string>,
     }
 
     /// A call from the plugin's own frontend.
@@ -274,7 +335,8 @@ interface types {
     record http-request {
         /// Such as `GET` or `POST`.
         method: string,
-        /// Its host must be listed in the manifest's `[network] hosts`.
+        /// Its host must be listed in the manifest's `[network] hosts`, or be
+        /// the host of a `Ref<Url>` setting the user saved.
         url: string,
         /// A value may contain `{secret:name}`, where `name` is an API key
         /// setting: the host puts the user's key there.
@@ -294,6 +356,8 @@ interface types {
         prompt-build(prompt-assembly),
         command(command-call),
         processor(processor-call),
+        /// One of the plugin's tools, called by the model or run as `/name`.
+        tool(tool-run),
         source(source-call),
         frontend(frontend-call),
         /// The URL the user is importing from.
@@ -334,6 +398,7 @@ interface types {
         /// `none` produces no output in the template.
         command(option<json>),
         processor(json),
+        tool(tool-reply),
         source(list<block>),
         frontend(json),
         %import(list<u8>),
@@ -358,7 +423,7 @@ interface types {
 interface host {
     use types.{
         chat-message, command-signature, hook, http-request, http-response, json, level,
-        message, message-range, persona, processor-signature, source-node,
+        message, message-range, persona, processor-signature, source-node, tool-signature,
     };
 
     /// Writes to the plugin's log, which the user can read. Stdout and stderr
@@ -373,6 +438,10 @@ interface host {
 
     /// Makes `@[handle.name(...)]` call this plugin. Only during `init`.
     register-processor: func(processor: processor-signature) -> result<_, string>;
+
+    /// Offers a tool to the model, a `/name` command to the user, or both, as
+    /// `surface` says. Calls arrive as `tool` events. Only during `init`.
+    register-tool: func(tool: tool-signature) -> result<_, string>;
 
     /// Adds a node to the plugin's context template source. Only during `init`.
     register-source-node: func(node: source-node) -> result<_, string>;
@@ -437,7 +506,7 @@ world plugin {
     export init: func() -> result<_, string>;
 
     /// Called for every hook the plugin registered, every event it subscribed
-    /// to, whenever something it registered (a command, processor or source
-    /// node) is used, and whenever another plugin calls one of its functions.
+    /// to, whenever something it registered (a command, processor, tool or
+    /// source node) is used, and whenever another plugin calls one of its functions.
     export handle: func(event: event) -> result<response, string>;
 }

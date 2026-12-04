@@ -10,10 +10,11 @@ use std::{
 
 use async_trait::async_trait;
 use lorealm_plugins::{
-    CommandContext, CommandSignature, LorebookActivation, LorebookEntry, Param, ProcessorSignature,
-    Role, SourceNode, ValueType as PluginValueType,
+    CommandContext, CommandSignature, LorebookActivation, LorebookEntry, Param,
+    ParamType as PluginParamType, ProcessorSignature, Role, SourceNode, ToolSignature,
+    ToolSurface as PluginToolSurface, ValueType as PluginValueType,
 };
-use lorealm_storage::models::Snowflake;
+use lorealm_storage::models::{Param as ToolParam, ParamType, Snowflake, ToolSurface, UserTool};
 use tokio::runtime::Handle;
 use weaver_lang::{
     EvalContext, EvalError, EvalErrorKind, Registry, Value, WeaverCommand, WeaverProcessor,
@@ -48,8 +49,10 @@ pub struct UserVocabulary {
     runtime: Handle,
     commands: Vec<(String, CommandSignature)>,
     processors: Vec<(String, ProcessorSignature)>,
+    tools: Vec<(String, ToolSignature)>,
     sources: Vec<PluginSourceDef>,
     modules: Vec<LoadedModule>,
+    conversation: Option<Snowflake>,
 }
 
 #[derive(Clone)]
@@ -71,8 +74,10 @@ impl UserVocabulary {
             runtime: Handle::current(),
             commands: Vec::new(),
             processors: Vec::new(),
+            tools: Vec::new(),
             sources: Vec::new(),
             modules: Vec::new(),
+            conversation: None,
         };
         for (handle, registered) in plugins {
             let command = |s: &CommandSignature| (handle.clone(), s.clone());
@@ -83,6 +88,9 @@ impl UserVocabulary {
             vocabulary
                 .processors
                 .extend(registered.processors.iter().map(processor));
+            vocabulary
+                .tools
+                .extend((registered.tools.iter()).map(|t| (handle.clone(), t.clone())));
             if !registered.source_nodes.is_empty() {
                 let (name, description) = infos.get(handle).cloned().unwrap_or_default();
                 vocabulary.sources.push(PluginSourceDef {
@@ -99,6 +107,26 @@ impl UserVocabulary {
     pub(super) fn with_modules(mut self, modules: Vec<LoadedModule>) -> Self {
         self.modules = modules;
         self
+    }
+
+    /// Tells plugin tools which conversation they run in.
+    pub fn in_conversation(mut self, conversation: Option<Snowflake>) -> Self {
+        self.conversation = conversation;
+        self
+    }
+
+    pub fn tool_rows(&self, owner: Snowflake) -> Vec<UserTool> {
+        self.tools
+            .iter()
+            .map(|(handle, sig)| tool_row(owner, handle, sig))
+            .collect()
+    }
+
+    pub fn tool_row(&self, owner: Snowflake, id: Snowflake) -> Option<UserTool> {
+        self.tools
+            .iter()
+            .find(|(handle, sig)| plugin_tool_id(handle, &sig.name) == id)
+            .map(|(handle, sig)| tool_row(owner, handle, sig))
     }
 
     /// Exported module values, each read as the module's own scope.
@@ -124,6 +152,22 @@ impl UserVocabulary {
                 signature: command_signature(handle, sig),
             });
         }
+        
+        for (handle, sig) in &self.tools {
+            registry.register_command(PluginTool {
+                call: self.call_handle(handle),
+                signature: WeaverCommandSignature {
+                    name: format!("{handle}.{}", sig.name),
+                    description: sig.description.clone(),
+                    returns: ValueType::Any,
+                    params: Vec::new(),
+                    mutates_context: false,
+                },
+                params: sig.params.iter().map(|p| p.name.clone()).collect(),
+                conversation: self.conversation,
+            });
+        }
+        
         for (handle, sig) in &self.processors {
             if taken.contains(handle) {
                 tracing::warn!(%handle, "plugin processors shadow a built-in namespace; skipped");
@@ -138,6 +182,7 @@ impl UserVocabulary {
         // Last, so a module can't shadow a plugin either.
         let handles: Vec<&str> = (self.commands.iter().map(|(h, _)| h.as_str()))
             .chain(self.processors.iter().map(|(h, _)| h.as_str()))
+            .chain(self.tools.iter().map(|(h, _)| h.as_str()))
             .collect();
         module::register(&self.modules, &handles, registry);
     }
@@ -290,6 +335,107 @@ impl WeaverCommand for PluginCommand {
 
     fn signature(&self) -> WeaverCommandSignature {
         self.signature.clone()
+    }
+}
+
+struct PluginTool {
+    call: Caller,
+    signature: WeaverCommandSignature,
+    params: Vec<String>,
+    conversation: Option<Snowflake>,
+}
+
+impl WeaverCommand for PluginTool {
+    fn call(
+        &self,
+        _args: Vec<Value>,
+        ctx: &mut dyn EvalContext,
+        registry: &Registry,
+    ) -> Result<Option<Value>, EvalError> {
+        let name = &self.signature.name;
+        let mut args = serde_json::Map::new();
+        for param in &self.params {
+            let value = ctx.resolve_variable("cmd", param)?.unwrap_or(Value::None);
+            let value = weaver_to_json(&value).map_err(|e| host_error(name, e.to_string()))?;
+            args.insert(param.clone(), value);
+        }
+        
+        let rest = match ctx.resolve_variable("cmd", "rest")? {
+            Some(Value::String(rest)) => rest,
+            _ => String::new(),
+        };
+        
+        let args = serde_json::Value::Object(args).to_string();
+        let local = local_name(name).to_owned();
+        let conversation = self.conversation.map(|id| id.0);
+        let reply = self
+            .call
+            .block_on(
+                self.call
+                    .call(async move |p| p.call_tool(local, args, rest, conversation).await),
+            )
+            .map_err(|e| host_error(name, e))?;
+        for uri in reply.images {
+            registry
+                .call_command("image", vec![Value::String(uri)], ctx)
+                .map_err(|e| host_error(name, e.message))?;
+        }
+        reply.output.map(|json| from_json(name, &json)).transpose()
+    }
+
+    fn signature(&self) -> WeaverCommandSignature {
+        self.signature.clone()
+    }
+}
+
+fn plugin_tool_id(handle: &str, name: &str) -> Snowflake {
+    // FNV-1a, which doesn't change between Rust releases the way `Hash` may.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in handle.bytes().chain(*b".").chain(name.bytes()) {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    Snowflake((hash | 1 << 63) as i64)
+}
+
+fn tool_row(owner: Snowflake, handle: &str, sig: &ToolSignature) -> UserTool {
+    let epoch = chrono::DateTime::UNIX_EPOCH;
+    UserTool {
+        user_id: owner,
+        name: sig.name.clone(),
+        id: plugin_tool_id(handle, &sig.name),
+        display_name: sig.display_name.clone(),
+        description: sig.description.clone(),
+        params: sig
+            .params
+            .iter()
+            .map(|p| ToolParam {
+                name: p.name.clone(),
+                ty: param_type(p.value_type),
+                description: Some(p.description.clone()).filter(|d| !d.is_empty()),
+                required: p.required,
+                resource: None,
+            })
+            .collect(),
+        body: format!("$[{handle}.{}()]", sig.name),
+        surface: match sig.surface {
+            PluginToolSurface::Tool => ToolSurface::Tool,
+            PluginToolSurface::Command => ToolSurface::Command,
+            PluginToolSurface::Both => ToolSurface::Both,
+        },
+        enabled: true,
+        created_at: epoch,
+        updated_at: epoch,
+    }
+}
+
+fn param_type(t: PluginParamType) -> ParamType {
+    match t {
+        PluginParamType::String => ParamType::String,
+        PluginParamType::Number => ParamType::Number,
+        PluginParamType::Bool => ParamType::Bool,
+        PluginParamType::Object => ParamType::Object,
+        PluginParamType::StringList => ParamType::Array(Box::new(ParamType::String)),
+        PluginParamType::NumberList => ParamType::Array(Box::new(ParamType::Number)),
     }
 }
 

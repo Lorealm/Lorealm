@@ -36,7 +36,12 @@ pub enum ManifestError {
     UnknownPermission(String),
     #[error("`{0}` isn't a host; write it like `api.example.com` or `localhost:8080`")]
     InvalidHost(String),
+    #[error("`{0}` is the type of URL settings; give the API key type another name")]
+    ReservedKeyType(String),
 }
+
+/// The `Ref<...>` kind of URL settings, which an API key type can't take.
+pub const URL_KIND: &str = "Url";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
@@ -233,6 +238,14 @@ impl Manifest {
             .find(|h| h.is_empty() || h.contains(['/', '@', ' ']))
         {
             return Err(ManifestError::InvalidHost(host.clone()));
+        }
+        if let Some(kind) = manifest
+            .definitions
+            .api_keys
+            .iter()
+            .find(|k| *k == URL_KIND)
+        {
+            return Err(ManifestError::ReservedKeyType(kind.clone()));
         }
         Ok(manifest)
     }

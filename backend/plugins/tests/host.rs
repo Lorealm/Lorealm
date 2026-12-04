@@ -50,6 +50,8 @@ struct TestServices {
     sent: Mutex<Vec<(String, String)>>,
     /// What `store_image` was given.
     images: Mutex<Vec<Vec<u8>>>,
+    /// What `granted_hosts` answers with.
+    granted: Vec<String>,
     /// What `call_function` was given, as `(provider, name, args)`.
     calls: Mutex<Vec<(String, String, String)>>,
 }
@@ -93,6 +95,10 @@ impl HostServices for TestServices {
     }
 
     /// Answers with the URL it was sent to.
+    async fn granted_hosts(&self) -> Vec<String> {
+        self.granted.clone()
+    }
+
     async fn http_fetch(&self, request: HttpRequest) -> Result<HttpResponse, String> {
         tokio::time::sleep(self.latency).await;
         Ok(HttpResponse {
@@ -414,6 +420,37 @@ async fn crash_output_is_logged() {
 }
 
 #[tokio::test]
+async fn a_tool_is_registered_and_replies_with_images() {
+    let host = host();
+    let package = compile(&host, "hello");
+    let services = Arc::new(TestServices::default());
+    let mut plugin = host.instantiate(&package, services.clone()).await.unwrap();
+
+    let tool = &plugin.registrations().tools[0];
+    assert_eq!(tool.name, "sketch");
+    assert_eq!(tool.params[0].name, "prompt");
+
+    let reply = plugin
+        .call_tool(
+            "sketch".into(),
+            r#"{"prompt": null}"#.into(),
+            "a fox".into(),
+            Some(7),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.output.as_deref(),
+        Some(r#""Sketched a fox in Some(7)""#)
+    );
+    assert_eq!(reply.images.len(), 1);
+    assert_eq!(
+        services.images.lock().unwrap().as_slice(),
+        [b"GIF89aa fox".to_vec()]
+    );
+}
+
+#[tokio::test]
 async fn registered_callables_are_listed_and_callable() {
     let host = host();
     for name in HELLOS {
@@ -663,8 +700,33 @@ async fn plugin_fetches_only_from_its_hosts() {
     assert!(services.logged(
         Level::Warn,
         LogSource::Host,
-        "isn't in the manifest's network hosts"
+        "isn't in the manifest's network hosts or a URL in the user's settings"
     ));
+}
+
+#[tokio::test]
+async fn plugin_fetches_from_hosts_the_user_granted() {
+    let host = host();
+    let package = compile(&host, "hello");
+    let services = Arc::new(TestServices {
+        granted: vec!["localhost:7860".into()],
+        ..Default::default()
+    });
+    let mut plugin = host.instantiate(&package, services).await.unwrap();
+    let mut fetch = async |url: &str| {
+        let args = format!(r#"{{"url":"{url}"}}"#);
+        plugin
+            .call_frontend("fetch".into(), args, None, None, false)
+            .await
+    };
+
+    assert!(
+        fetch("http://localhost:7860/sdapi/v1/txt2img")
+            .await
+            .is_ok()
+    );
+    assert!(fetch("https://example.com/speak").await.is_ok());
+    assert!(fetch("http://localhost:7861/").await.is_err());
 }
 
 #[tokio::test]

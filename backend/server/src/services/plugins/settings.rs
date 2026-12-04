@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use weaver_lang::{
-    EvalContext, EvalError, EvalErrorKind, InputDecl, Registry, Value, ValueDoc, ast::expr::Expr,
-    bind_inputs, eval_expr_value, parse_value_doc,
+    EvalContext, EvalError, EvalErrorKind, InputDecl, InputType, Registry, Value, ValueDoc,
+    ast::expr::Expr, bind_inputs, eval_expr_value, parse_value_doc,
 };
 
 use lorealm_storage::{
@@ -172,8 +172,62 @@ pub fn resolve(
     weaver_to_json(&Value::Object(settings)).map_err(|e| e.to_string())
 }
 
+pub use lorealm_plugins::URL_KIND;
+
+pub fn url_of(value: &serde_json::Value) -> Option<reqwest::Url> {
+    let map = value.as_object().filter(|map| map.len() == 1)?;
+    let url = reqwest::Url::parse(map.get(URL_KIND)?.as_str()?).ok()?;
+    let plain = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none();
+    plain.then_some(url)
+}
+
+/// The hosts of the URL settings in `settings`
+pub fn granted_hosts(source: &str, settings: &serde_json::Value) -> Vec<String> {
+    let Ok(decls) = declarations(source) else {
+        return Vec::new();
+    };
+    let mut hosts = Vec::new();
+    for decl in decls {
+        if let Some(value) = settings.get(&decl.name) {
+            collect_hosts(&decl.ty, value, &mut hosts);
+        }
+    }
+    hosts
+}
+
+fn collect_hosts(ty: &InputType, value: &serde_json::Value, hosts: &mut Vec<String>) {
+    match ty {
+        InputType::Ref(kind) if kind == URL_KIND => {
+            if let Some(url) = url_of(value) {
+                let host = url.host_str().unwrap_or_default();
+                hosts.push(match url.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_owned(),
+                });
+            }
+        }
+        InputType::List(inner) => {
+            for item in value.as_array().into_iter().flatten() {
+                collect_hosts(inner, item, hosts);
+            }
+        }
+        InputType::Object(fields) => {
+            for (name, ty) in fields {
+                if let Some(field) = value.get(name) {
+                    collect_hosts(ty, field, hosts);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn registry(keys: &Keys) -> Registry {
     let mut registry = Registry::new();
+    registry.register_kind(URL_KIND);
     for kind in keys.keys() {
         registry.register_kind(kind);
     }
@@ -216,6 +270,17 @@ impl EvalContext for KeyContext {
     }
 
     fn validate_input(&self, kind: &str, value: &Value) -> Result<(), EvalError> {
+        if kind == URL_KIND {
+            let valid = matches!(value, Value::None)
+                || weaver_to_json(value).is_ok_and(|json| url_of(&json).is_some());
+            return match valid {
+                true => Ok(()),
+                false => Err(EvalError::new(
+                    EvalErrorKind::TypeError,
+                    "enter an http or https address, like http://localhost:7860",
+                )),
+            };
+        }
         let held = matches!(value, Value::None)
             || value.as_string().is_some_and(|id| {
                 self.keys
@@ -374,6 +439,45 @@ autoplay: bool
             resolve(json!({ "books": [], "who": "1" }))
                 .unwrap_err()
                 .contains("input who: pick one of your characters")
+        );
+    }
+
+    #[test]
+    fn a_url_setting_holds_an_http_address() {
+        let source = "#inputs\nbase: Ref<Url> = Url(\"http://localhost:7860\")\n";
+        let resolve = |given| super::resolve(source, &values(given), &Keys::new());
+
+        assert_eq!(
+            resolve(json!({})).unwrap(),
+            json!({ "base": { "Url": "http://localhost:7860" } })
+        );
+        assert!(resolve(json!({ "base": { "Url": "https://a.trycloudflare.com/" } })).is_ok());
+        for bad in [
+            json!({ "base": "http://localhost:7860" }),
+            json!({ "base": { "Url": "ftp://example.com" } }),
+            json!({ "base": { "Url": "localhost:7860" } }),
+            json!({ "base": { "Url": "http://user:pass@example.com" } }),
+            json!({ "base": { "Url": "http://a.com", "x": 1 } }),
+        ] {
+            let err = resolve(bad.clone()).unwrap_err();
+            assert!(
+                err.contains("input base: enter an http or https address"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn url_settings_grant_their_hosts() {
+        let source = "#inputs\nbase: Ref<Url>\nmirrors: [Ref<Url>] = []\nname: string = \"x\"\n";
+        let settings = json!({
+            "base": { "Url": "http://localhost:7860/sdapi" },
+            "mirrors": [{ "Url": "https://a.trycloudflare.com" }, { "Url": "http://[::1]:80/" }],
+            "name": "x",
+        });
+        assert_eq!(
+            granted_hosts(source, &settings),
+            ["localhost:7860", "a.trycloudflare.com", "[::1]"]
         );
     }
 

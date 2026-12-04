@@ -6,13 +6,15 @@ wit_bindgen::generate!({
 use lorealm::plugin::host::{
     active_persona, call_function, delete_data, emit, generate, http_fetch, load_data, log,
     messages, persist_data, register_command, register_hook, register_processor,
-    register_source_node, send_frontend, settings, store_image, subscribe, unsubscribe,
+    register_source_node, register_tool, send_frontend, settings, store_image, subscribe,
+    unsubscribe,
 };
 use lorealm::plugin::types::{
     Block, CommandCall, CommandSignature, CustomEvent, Finalizing, FrontendCall, FunctionCall,
     Generated, Hook, HttpRequest, Level, LorebookActivation, LorebookEntry, Message, MessageRange,
-    Param, ProcessorCall, ProcessorSignature, PromptAssembly, Role, SourceCall, SourceNode,
-    ToolInvocation, ToolOutput, TurnEnded, TurnStarted, UserInput, ValueType, Verdict,
+    Param, ParamType, ProcessorCall, ProcessorSignature, PromptAssembly, Role, SourceCall,
+    SourceNode, ToolInvocation, ToolOutput, ToolParam, ToolReply, ToolRun, ToolSignature,
+    ToolSurface, TurnEnded, TurnStarted, UserInput, ValueType, Verdict,
 };
 use serde_json::Value;
 
@@ -54,6 +56,18 @@ impl Guest for Hello {
             returns: ValueType::String,
             properties: vec![param("text")],
         })?;
+        register_tool(&ToolSignature {
+            name: "sketch".into(),
+            display_name: Some("Sketch".into()),
+            description: "Draw what the prompt describes".into(),
+            params: vec![ToolParam {
+                name: "prompt".into(),
+                description: "What to draw".into(),
+                value_type: ParamType::String,
+                required: false,
+            }],
+            surface: ToolSurface::Both,
+        })?;
         register_source_node(&SourceNode {
             id: "greeting".into(),
             title: "Greeting".into(),
@@ -89,6 +103,21 @@ impl Guest for Hello {
                     }
                     _ => Ok(Response::Command(Some(json(&format!("Hello, {arg}!"))))),
                 }
+            }
+            // Stores the prompt, or else `rest`, behind a GIF signature, and
+            // attaches it as an image.
+            Event::Tool(ToolRun {
+                args,
+                rest,
+                conversation,
+                ..
+            }) => {
+                let args: Value = serde_json::from_str(&args).map_err(|e| e.to_string())?;
+                let prompt = args["prompt"].as_str().unwrap_or(&rest).to_owned();
+                Ok(Response::Tool(ToolReply {
+                    output: Some(json(&format!("Sketched {prompt} in {conversation:?}"))),
+                    images: vec![store_image(format!("GIF89a{prompt}").as_bytes())?],
+                }))
             }
             Event::Processor(ProcessorCall { properties, .. }) => {
                 let text = properties.iter().find(|(key, _)| key == "text");
