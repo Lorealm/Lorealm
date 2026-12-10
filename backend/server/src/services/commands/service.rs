@@ -81,16 +81,16 @@ impl CommandService {
 
         let plugins = (self.plugins.vocabulary(user_id).await)
             .map(|v| v.in_conversation(Some(conversation_id)));
-        
+
         let plugin_row = plugins
             .as_ref()
             .and_then(|v| v.tool_row(user_id, command_id));
-        
+
         let command = match builtin_tool(command_id).or(plugin_row) {
             Some(unstored) => unstored,
             None => self.tools.get_tool(command_id, user_id).await?,
         };
-        
+
         if !command.surface.callable_by_user() {
             return Err(CommandError::NotACommand(command.name));
         }

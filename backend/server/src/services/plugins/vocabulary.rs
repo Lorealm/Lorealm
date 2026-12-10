@@ -152,7 +152,7 @@ impl UserVocabulary {
                 signature: command_signature(handle, sig),
             });
         }
-        
+
         for (handle, sig) in &self.tools {
             registry.register_command(PluginTool {
                 call: self.call_handle(handle),
@@ -167,7 +167,7 @@ impl UserVocabulary {
                 conversation: self.conversation,
             });
         }
-        
+
         for (handle, sig) in &self.processors {
             if taken.contains(handle) {
                 tracing::warn!(%handle, "plugin processors shadow a built-in namespace; skipped");
@@ -359,12 +359,12 @@ impl WeaverCommand for PluginTool {
             let value = weaver_to_json(&value).map_err(|e| host_error(name, e.to_string()))?;
             args.insert(param.clone(), value);
         }
-        
+
         let rest = match ctx.resolve_variable("cmd", "rest")? {
             Some(Value::String(rest)) => rest,
             _ => String::new(),
         };
-        
+
         let args = serde_json::Value::Object(args).to_string();
         let local = local_name(name).to_owned();
         let conversation = self.conversation.map(|id| id.0);

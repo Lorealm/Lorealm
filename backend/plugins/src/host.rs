@@ -361,7 +361,7 @@ impl lorealm::plugin::host::Host for PluginState {
     async fn register_tool(&mut self, tool: ToolSignature) -> Result<(), String> {
         let taken = self.registrations.callable_names();
         self.check_registration("tool", &tool.name, taken)?;
-        
+
         for (i, param) in tool.params.iter().enumerate() {
             if !is_identifier(&param.name) {
                 return Err(format!(
@@ -369,14 +369,14 @@ impl lorealm::plugin::host::Host for PluginState {
                     tool.name, param.name
                 ));
             }
-            
+
             if param.name == "rest" {
                 return Err(format!(
                     "tool `{}`: `rest` is reserved; the tool receives it as `rest`",
                     tool.name
                 ));
             }
-            
+
             if tool.params[..i].iter().any(|p| p.name == param.name) {
                 return Err(format!(
                     "tool `{}`: parameter `{}` is declared twice",
@@ -384,7 +384,7 @@ impl lorealm::plugin::host::Host for PluginState {
                 ));
             }
         }
-        
+
         self.registrations.tools.push(tool);
         Ok(())
     }
@@ -496,10 +496,10 @@ impl lorealm::plugin::host::Host for PluginState {
                 "`{}` isn't in the manifest's network hosts or a URL in the user's settings",
                 request.url
             );
-            
+
             self.logs
                 .record(Level::Warn, LogSource::Host, message.clone());
-            
+
             return Err(message);
         }
         let start = Instant::now();
